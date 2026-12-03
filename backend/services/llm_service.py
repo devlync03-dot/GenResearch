@@ -14,6 +14,7 @@ import httpx
 
 from config import settings
 from services.llm_models import ModelSpec
+from services.ollama_http import create_ollama_client
 from services import request_context, tracking
 
 logger = logging.getLogger(__name__)
@@ -71,7 +72,11 @@ def _get_client(kind: str) -> httpx.AsyncClient:
                 pool=30.0,
             )
         )
-        client = httpx.AsyncClient(timeout=timeout)
+        client = (
+            create_ollama_client(timeout=timeout)
+            if kind.startswith("ollama")
+            else httpx.AsyncClient(timeout=timeout)
+        )
         clients[kind] = client
     return client
 
@@ -127,7 +132,7 @@ async def check_provider_readiness() -> dict:
 
     ollama_models: set[str] = set()
     try:
-        async with httpx.AsyncClient(timeout=timeout) as ollama_client:
+        async with create_ollama_client(timeout=timeout) as ollama_client:
             response = await ollama_client.get(
                 f"{settings.OLLAMA_BASE_URL.rstrip('/')}/api/tags",
             )

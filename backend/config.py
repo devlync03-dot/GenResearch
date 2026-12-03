@@ -25,6 +25,7 @@ class Settings:
     ]
     # Ollama provides embeddings and the generation fallback when Modal is unavailable.
     OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+    OLLAMA_HTTP_PROXY: str = os.getenv("OLLAMA_HTTP_PROXY", "").strip()
     OLLAMA_CONNECT_TIMEOUT: float = float(os.getenv("OLLAMA_CONNECT_TIMEOUT", "5"))
     OLLAMA_REQUEST_TIMEOUT: float = float(os.getenv("OLLAMA_REQUEST_TIMEOUT", "600"))
     OLLAMA_KEEP_ALIVE: str = os.getenv("OLLAMA_KEEP_ALIVE", "30m")

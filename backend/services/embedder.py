@@ -7,6 +7,7 @@ import asyncio
 import httpx
 
 from config import settings
+from services.ollama_http import create_ollama_client
 
 _client: httpx.AsyncClient | None = None
 _BATCH_SIZE = 100
@@ -27,7 +28,7 @@ def _get_client() -> httpx.AsyncClient:
             write=30.0,
             pool=30.0,
         )
-        _client = httpx.AsyncClient(timeout=timeout)
+        _client = create_ollama_client(timeout=timeout)
     return _client
 
 
