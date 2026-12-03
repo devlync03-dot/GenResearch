@@ -1,8 +1,10 @@
-"""Re-chunk and re-embed already uploaded papers with the current settings.
+"""Re-chunk and re-embed already uploaded papers into Supabase pgvector.
 
 Run this after changing any of: CHUNK_SIZE, CHUNK_OVERLAP, OLLAMA_EMBED_MODEL,
 or OLLAMA_EMBED_PREFIXES. Vectors made with the old settings are not comparable
 with new query vectors, so retrieval quality is poor until papers are re-indexed.
+Run it once after applying the pgvector migration to move indexed papers from a
+local Chroma database; the PDF files must still be accessible to the backend.
 
 New chunks are written first and old chunk ids are removed afterwards, so a paper
 is never left empty if the run is interrupted.
@@ -24,12 +26,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import settings  # noqa: E402
-from database.chroma_client import get_user_collection  # noqa: E402
 from database.supabase_client import get_supabase  # noqa: E402
+from database.vector_store import delete_vectors, list_vectors  # noqa: E402
 from ingestion import chunk_document, parse_pdf  # noqa: E402
 from ingestion.pdf_parser import ParsedBlock  # noqa: E402
 from ingestion.table_extractor import extract_tables  # noqa: E402
-from services.chroma_service import store_chunks, store_structured_chunks  # noqa: E402
+from services.vector_service import store_chunks, store_structured_chunks  # noqa: E402
 from services.chunker import chunk_text  # noqa: E402
 from services.pdf_extractor import extract_text_from_pdf  # noqa: E402
 from services.pdf_metadata import extract_pdf_metadata  # noqa: E402
@@ -63,8 +65,15 @@ async def reindex_paper(paper: dict, dry_run: bool) -> str:
     structured = chunk_document(blocks, paper_id, title)
     collection_name = paper.get("collection") or "default"
 
-    col = get_user_collection(user_id)
-    old_ids = set((col.get(where={"paper_id": paper_id}, include=[]).get("ids")) or [])
+    old_ids = {
+        row["id"]
+        for row in list_vectors(
+            "user",
+            user_id,
+            filters={"paper_id": paper_id},
+            include_content=False,
+        )
+    }
 
     if dry_run:
         n = len(structured) if structured else len(chunk_text(text))
@@ -80,7 +89,7 @@ async def reindex_paper(paper: dict, dry_run: bool) -> str:
 
     stale = list(old_ids - new_ids)
     for i in range(0, len(stale), 500):
-        col.delete(ids=stale[i : i + 500])
+        delete_vectors("user", user_id, ids=stale[i : i + 500])
     get_supabase().table("papers").update({
         "status": "indexed",
         "chunks": stored,

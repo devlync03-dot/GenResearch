@@ -1,6 +1,6 @@
 # ============================================================
 # GenResearch — Papers Router
-# Upload PDFs → Extract → Chunk → Embed → Store in ChromaDB
+# Upload PDFs → Extract → Chunk → Embed → Store in Supabase pgvector
 # Sync metadata to Supabase papers table
 # ============================================================
 import asyncio
@@ -11,11 +11,11 @@ from pathlib import Path
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
 from config import settings
-from database.chroma_client import get_user_collection
 from database.supabase_client import get_supabase
+from database.vector_store import count_paper_chunks
 from services.pdf_extractor import extract_text_from_pdf, get_pdf_page_count
 from services.chunker import chunk_text
-from services.chroma_service import store_chunks, store_structured_chunks, delete_paper_chunks
+from services.vector_service import store_chunks, store_structured_chunks, delete_paper_chunks
 from services.embedder import OllamaEmbeddingError
 from services.pdf_metadata import extract_pdf_metadata
 from ingestion import chunk_document, parse_pdf
@@ -163,7 +163,7 @@ async def upload_paper(
     1. Insert metadata into Supabase with status='processing'
     2. Extract text from PDF
     3. Chunk text
-    4. Embed chunks and store in ChromaDB
+    4. Embed chunks and store in Supabase pgvector
     5. Update Supabase with status='indexed' and chunk count
     """
     if not file.filename or not file.filename.lower().endswith(".pdf"):
@@ -473,7 +473,7 @@ async def retry_index_paper(paper_id: str, user_id: str):
 @router.delete("/{paper_id}")
 async def delete_paper(paper_id: str, user_id: str):
     """
-    Delete a paper from both ChromaDB and Supabase.
+    Delete a paper from Supabase pgvector and Supabase metadata.
     """
     sb = get_supabase()
 
@@ -496,7 +496,7 @@ async def delete_paper(paper_id: str, user_id: str):
         except Exception as err:
             logger.warning(f"Could not remove PDF file {storage_path}: {err}")
 
-    # Delete chunks from ChromaDB
+    # Delete chunks from Supabase pgvector
     deleted_chunks = await asyncio.to_thread(delete_paper_chunks, user_id, paper_id)
 
     # Delete row from Supabase
@@ -530,7 +530,7 @@ async def download_paper(paper_id: str, user_id: str):
 # ── GET /papers/ ─────────────────────────────────────────────
 @router.get("/")
 async def list_papers(user_id: str):
-    """Return Supabase paper records with live counts from the user's ChromaDB collection."""
+    """Return Supabase paper records with live counts from the user's vector scope."""
     sb = get_supabase()
     result = await _execute_query(
         sb.table("papers")
@@ -555,17 +555,4 @@ async def list_papers(user_id: str):
 
 
 def _get_vector_chunk_counts(user_id: str, paper_ids: list[str]) -> dict[str, int]:
-    collection = get_user_collection(user_id)
-    if not collection.count():
-        return {}
-    vectors = collection.get(
-        where={"paper_id": {"$in": paper_ids}},
-        include=["metadatas"],
-    )
-    counts: dict[str, int] = {}
-    for metadata in vectors.get("metadatas") or []:
-        metadata = metadata or {}
-        paper_id = metadata.get("paper_id")
-        if paper_id:
-            counts[paper_id] = counts.get(paper_id, 0) + 1
-    return counts
+    return count_paper_chunks(user_id, paper_ids)

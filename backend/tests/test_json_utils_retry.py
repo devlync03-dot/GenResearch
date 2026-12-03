@@ -306,5 +306,5 @@ def test_completion_guide_displays_unknown_citation_score_without_crashing():
 
 def test_final_qa_does_not_judge_references_before_they_exist():
     assert "Reference Completeness" not in FINAL_QA_SYSTEM
-    assert ROLE_MODEL_CHAINS["citation_verification"] == ["modal"]
-    assert ROLE_MODEL_CHAINS["draft"] == ["modal"]
+    assert ROLE_MODEL_CHAINS["citation_verification"] == ["modal", "ollama_agent"]
+    assert ROLE_MODEL_CHAINS["draft"] == ["modal", "ollama_agent"]

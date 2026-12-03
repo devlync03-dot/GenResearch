@@ -1,9 +1,9 @@
 # ============================================================
 # Node: Ingestion + Citation Registry (Stage 8)
-# Builds the citation registry and embeds sources into ChromaDB.
+# Builds the citation registry and embeds sources into Supabase pgvector.
 # No LLM call — pure data processing.
 #
-# A6/B1: Uses session-scoped ChromaDB collections — chunks for
+# A6/B1: Uses session-scoped vector rows — chunks for
 #        one topic/session never surface in a different session.
 # ============================================================
 from __future__ import annotations
@@ -12,7 +12,7 @@ import logging
 import uuid
 from datetime import datetime
 
-from services.chroma_service import store_chunks_session
+from services.vector_service import store_chunks_session
 from services.chunker import chunk_text
 
 logger = logging.getLogger(__name__)
@@ -84,7 +84,7 @@ async def ingestion_node(state: dict) -> dict:
         })
         all_accepted.append({**s, "tag": "scraped", "citation_id": cid})
 
-    # Ingest into session-scoped ChromaDB collection (A6/B1).
+    # Ingest into a session-scoped vector scope (A6/B1).
     # Prefer the full source text; the abstract snippet is only a short
     # preview and should be used only when full content is unavailable.
     total_chunks = 0

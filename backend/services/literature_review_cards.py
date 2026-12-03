@@ -79,7 +79,7 @@ def paper_label(source: dict) -> str:
         surname = words[-1] if words else authors
         return f"{surname}{' et al.' if len(parts) > 1 else ''} ({year})"
     title = str(source.get("title") or "").strip() or "Untitled source"
-    return title if len(title) <= 60 else title[:57].rstrip() + "..."
+    return title
 
 
 def chunk_budget_per_paper(

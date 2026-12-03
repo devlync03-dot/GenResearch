@@ -14,31 +14,32 @@ def test_reciprocal_rank_fusion_prefers_consistent_results():
 
 
 def test_semantic_search_exposes_chunk_provenance_at_top_level(monkeypatch):
-    class FakeCollection:
-        def count(self):
-            return 1
-
-        def query(self, **kwargs):
-            return {
-                "ids": [["stored-chunk-id"]],
-                "documents": [["Evidence text"]],
-                "metadatas": [[{
-                    "paper_id": "paper-1",
-                    "title": "Example paper",
-                    "chunk_id": "metadata-chunk-id",
-                    "chunk_index": 2,
-                    "page": 7,
-                }]],
-                "distances": [[0.1]],
-            }
-
     async def fake_embed_single(query):
         return [1.0, 0.0]
 
+    def fake_search_vectors(*_args, **_kwargs):
+        return [{
+            "id": "stored-chunk-id",
+            "content": "Evidence text",
+            "metadata": {
+                "paper_id": "paper-1",
+                "title": "Example paper",
+                "chunk_id": "metadata-chunk-id",
+                "chunk_index": 2,
+                "page": 7,
+            },
+            "distance": 0.1,
+        }]
+
     monkeypatch.setattr(rag_service, "embed_single", fake_embed_single)
-    monkeypatch.setattr(rag_service, "get_user_collection", lambda user_id: FakeCollection())
+    monkeypatch.setattr(rag_service, "search_vectors", fake_search_vectors)
 
     hits = asyncio.run(rag_service.semantic_search("user-1", "evidence"))
 
     assert hits[0]["page"] == 7
     assert hits[0]["chunk_id"] == "metadata-chunk-id"
+
+
+def test_author_question_recognizes_natural_document_wording():
+    assert rag_service._is_author_query("who is the author of this document")
+    assert rag_service._is_author_query("who is author?")

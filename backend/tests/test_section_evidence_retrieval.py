@@ -1,18 +1,15 @@
 """Integration coverage for section-level evidence retrieval."""
 import asyncio
 
-from config import settings
-from database import chroma_client
-from services import chroma_service, rag_service
+from services import rag_service, vector_service
 from services.agents.nodes import context_build as context_module
 from services.agents.nodes import draft as draft_module
 
 
 def test_synthesis_sections_receive_sources_with_retrievable_chunks(
-    monkeypatch, tmp_path
+    monkeypatch,
 ):
-    monkeypatch.setattr(settings, "CHROMA_PERSIST_PATH", str(tmp_path))
-    monkeypatch.setattr(chroma_client, "_client", None)
+    stored = {}
 
     async def fake_embed_texts(texts):
         return [[1.0, 0.0] for _ in texts]
@@ -20,7 +17,40 @@ def test_synthesis_sections_receive_sources_with_retrievable_chunks(
     async def fake_embed_single(text):
         return [1.0, 0.0]
 
-    monkeypatch.setattr(chroma_service, "embed_texts", fake_embed_texts)
+    def fake_upsert(scope_type, scope_id, vectors):
+        scoped_rows = stored.setdefault((scope_type, scope_id), {})
+        scoped_rows.update({vector["id"]: vector for vector in vectors})
+        return len(vectors)
+
+    def fake_list(scope_type, scope_id, *, filters=None, ids=None, **_kwargs):
+        rows = list(stored.get((scope_type, scope_id), {}).values())
+        if filters:
+            rows = [
+                row for row in rows
+                if all(row["metadata"].get(key) == value for key, value in filters.items())
+            ]
+        if ids is not None:
+            rows = [row for row in rows if row["id"] in ids]
+        return rows
+
+    def fake_search(scope_type, scope_id, _embedding, limit, *, source_ids=None, **_kwargs):
+        rows = list(stored.get((scope_type, scope_id), {}).values())
+        if source_ids is not None:
+            rows = [row for row in rows if row["metadata"].get("source_id") in source_ids]
+        return [
+            {
+                "id": row["id"],
+                "content": row["content"],
+                "metadata": row["metadata"],
+                "distance": 0.1,
+            }
+            for row in rows[:limit]
+        ]
+
+    monkeypatch.setattr(vector_service, "embed_texts", fake_embed_texts)
+    monkeypatch.setattr(vector_service, "upsert_vectors", fake_upsert)
+    monkeypatch.setattr(vector_service, "list_vectors", fake_list)
+    monkeypatch.setattr(rag_service, "search_vectors", fake_search)
     monkeypatch.setattr(rag_service, "embed_single", fake_embed_single)
 
     session_id = "section-evidence-test"
@@ -41,19 +71,19 @@ def test_synthesis_sections_receive_sources_with_retrievable_chunks(
     ]
 
     async def seed_collection():
-        await chroma_service.store_chunks_session(
+        await vector_service.store_chunks_session(
             session_id=session_id,
             source_id=source_ids[0],
             chunks=[chunks[0]],
             title="Study 1",
         )
-        await chroma_service.store_chunks_session(
+        await vector_service.store_chunks_session(
             session_id=session_id,
             source_id=source_ids[1],
             chunks=[chunks[1]],
             title="Study 2",
         )
-        await chroma_service.store_chunks_session(
+        await vector_service.store_chunks_session(
             session_id=session_id,
             source_id=source_ids[2],
             chunks=[chunks[2]],

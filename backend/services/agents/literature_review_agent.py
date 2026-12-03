@@ -32,6 +32,7 @@ from services.literature_review_cards import (
     word_limits,
     writing_problems,
 )
+from services.markdown_formatting import normalize_markdown_heading_lines
 from database.supabase_client import get_supabase
 from services.llm_service import call_llm
 from services.rag_service import semantic_search
@@ -430,6 +431,7 @@ def _normalize_review_markup(text: str) -> str:
     text = (text or "").replace("\r\n", "\n").strip()
     text = re.sub(r"^```(?:markdown|md)?\s*\n", "", text)
     text = re.sub(r"\n```\s*$", "", text)
+    text = normalize_markdown_heading_lines(text)
 
     lines: list[str] = []
     for line in text.split("\n"):

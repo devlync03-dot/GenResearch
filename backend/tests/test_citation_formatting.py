@@ -62,6 +62,12 @@ def test_unknown_author_falls_back_to_title():
     assert "Untitled Origin Dataset Report" in result
 
 
+def test_unknown_author_citation_preserves_the_full_document_title():
+    title = "Sociotechnical Safety Evaluation of Generative AI in Web Applications"
+
+    assert format_in_text_citation({"title": title, "year": None}) == f'("{title}", n.d.)'
+
+
 def test_author_units_with_periods_are_not_split_on_every_comma():
     ref = format_apa_reference(REGISTRY[0])
     assert ref.startswith("Tay, Y., Dehghani, M., & Bahri, D.")

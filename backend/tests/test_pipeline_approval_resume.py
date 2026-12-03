@@ -86,6 +86,67 @@ def test_approve_endpoint_uses_direct_predecessor_as_node():
     assert 'as_node="merge_ab"' not in source
 
 
+def test_rejecting_approval_preserves_checkpoint_state(monkeypatch):
+    class FakeGraph:
+        updates = []
+
+        def get_state(self, config):
+            return type("State", (), {"next": ("user_approval",)})()
+
+        def update_state(self, *args, **kwargs):
+            self.updates.append((args, kwargs))
+
+    graph = FakeGraph()
+    monkeypatch.setattr(pipeline_router, "_pipeline_graph", graph)
+    monkeypatch.setitem(
+        pipeline_router._sessions,
+        "rejected-thread",
+        {"config": {"configurable": {"thread_id": "rejected-thread"}}},
+    )
+
+    response = asyncio.run(
+        pipeline_router.approve_pipeline(
+            "rejected-thread", pipeline_router.ApprovalRequest(approved=False)
+        )
+    )
+
+    assert response == {"status": "rejected"}
+    assert graph.updates == []
+
+
+def test_approving_resumes_from_direct_predecessor(monkeypatch):
+    class FakeGraph:
+        updates = []
+
+        def get_state(self, config):
+            return type("State", (), {"next": ("user_approval",)})()
+
+        def update_state(self, *args, **kwargs):
+            self.updates.append((args, kwargs))
+
+    graph = FakeGraph()
+    monkeypatch.setattr(pipeline_router, "_pipeline_graph", graph)
+    monkeypatch.setitem(
+        pipeline_router._sessions,
+        "approved-thread",
+        {"config": {"configurable": {"thread_id": "approved-thread"}}},
+    )
+
+    response = asyncio.run(
+        pipeline_router.approve_pipeline(
+            "approved-thread",
+            pipeline_router.ApprovalRequest(approved=True, approval_comment="Looks good"),
+        )
+    )
+
+    assert response == {"status": "resumed"}
+    assert graph.updates[0][0][1] == {
+        "status": "approved",
+        "approval_comment": "Looks good",
+    }
+    assert graph.updates[0][1]["as_node"] == "context_build"
+
+
 def test_resuming_two_hops_back_loops_instead_of_advancing(stubbed_graph):
     config = _drive_to_approval_interrupt(stubbed_graph, "buggy-thread")
     stubbed_graph.update_state(config, {"status": "approved"}, as_node="merge_ab")

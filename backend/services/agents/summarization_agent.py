@@ -6,13 +6,13 @@ import time
 from collections.abc import Awaitable, Callable
 
 from config import settings
-from database.chroma_client import get_user_collection
+from database.vector_store import list_vectors
 from services.llm_models import get_chain_for_role
 from services.llm_service import call_llm
 
 
 logger = logging.getLogger(__name__)
-CHROMA_PAGE_SIZE = 500
+VECTOR_PAGE_SIZE = 500
 MAX_NOTES_CHARS = 14_000
 MAX_CONCURRENT_PAPERS = 3
 MAX_CONCURRENT_SUMMARIZATION_REQUESTS = 2
@@ -331,42 +331,39 @@ def _page_sort_key(chunk: dict) -> tuple[int, int]:
     return page, chunk_index
 
 
-def _read_chunk_page(collection, paper_id: str, offset: int) -> dict:
-    return collection.get(
-        where={"paper_id": paper_id},
-        limit=CHROMA_PAGE_SIZE,
+def _read_chunk_page(user_id: str, paper_id: str, offset: int) -> list[dict]:
+    return list_vectors(
+        "user",
+        user_id,
+        filters={"paper_id": paper_id},
+        limit=VECTOR_PAGE_SIZE,
         offset=offset,
-        include=["documents", "metadatas"],
     )
 
 
 async def _retrieve_chunks(user_id: str, paper_id: str) -> list[dict]:
-    """Read every indexed chunk for a paper from the user's Chroma collection."""
-    collection = get_user_collection(user_id)
+    """Read every indexed chunk for a paper from Supabase pgvector."""
     chunks: list[dict] = []
     offset = 0
     while True:
-        result = await asyncio.to_thread(_read_chunk_page, collection, paper_id, offset)
-        ids = result.get("ids") or []
-        documents = result.get("documents") or []
-        metadatas = result.get("metadatas") or []
-        for index, chunk_id in enumerate(ids):
-            text = documents[index] if index < len(documents) else None
+        rows = await asyncio.to_thread(_read_chunk_page, user_id, paper_id, offset)
+        for index, row in enumerate(rows):
+            text = row.get("content")
             if not isinstance(text, str) or not text.strip():
                 continue
-            metadata = metadatas[index] if index < len(metadatas) else {}
+            metadata = row.get("metadata") or {}
             metadata = metadata if isinstance(metadata, dict) else {}
             chunks.append({
                 **metadata,
-                "chunk_id": chunk_id,
+                "chunk_id": row["id"],
                 "text": text,
                 "paper_id": metadata.get("paper_id", paper_id),
                 "page": metadata.get("page"),
                 "chunk_index": metadata.get("chunk_index", index + offset),
                 "title": metadata.get("title"),
             })
-        offset += len(ids)
-        if len(ids) < CHROMA_PAGE_SIZE:
+        offset += len(rows)
+        if len(rows) < VECTOR_PAGE_SIZE:
             break
     chunks.sort(key=_page_sort_key)
     return chunks

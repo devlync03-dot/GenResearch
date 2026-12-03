@@ -1,6 +1,6 @@
 # ============================================================
 # GenResearch — Ollama Embedder
-# Async document and query embeddings for the existing Chroma RAG store
+# Async document and query embeddings for the RAG vector store
 # ============================================================
 import asyncio
 
@@ -125,7 +125,7 @@ async def _embed_texts(texts: list[str], task_type: str) -> list[list[float]]:
 
 
 async def embed_texts(texts: list[str]) -> list[list[float]]:
-    """Embed document chunks for indexing in ChromaDB."""
+    """Embed document chunks for indexing in the vector store."""
     return await _embed_texts(texts, "RETRIEVAL_DOCUMENT")
 
 

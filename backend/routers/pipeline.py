@@ -18,7 +18,7 @@ from docx.opc.exceptions import PackageNotFoundError
 
 from services.agents.pipeline_graph import build_pipeline_graph
 from database.supabase_client import get_supabase
-from database.chroma_client import get_user_collection
+from database.vector_store import list_vectors
 from services import request_context, tracking
 from services.agents.progress import get_session_queue, remove_session_queue
 from services.pdf_extractor import extract_text_from_pdf
@@ -134,7 +134,7 @@ _pipeline_graph = build_pipeline_graph().compile(
 
 
 def _fetch_user_sources(user_id: str, paper_ids: list[str]) -> list[dict]:
-    """A1 Fix: Fetch paper metadata from Supabase and content from ChromaDB."""
+    """Fetch paper metadata and indexed content from Supabase."""
     if not paper_ids:
         return []
 
@@ -142,18 +142,18 @@ def _fetch_user_sources(user_id: str, paper_ids: list[str]) -> list[dict]:
     res = sb.table("papers").select("*").in_("id", paper_ids).eq("user_id", user_id).execute()
     papers = res.data or []
 
-    col = get_user_collection(user_id)
     user_sources = []
 
     for p in papers:
         pid = p["id"]
-        # Fetch chunks from ChromaDB for this paper
-        try:
-            results = col.get(where={"paper_id": pid})
-            chunks = results.get("documents", [])
-            content = "\n\n".join(chunks)
-        except Exception:
-            content = ""
+        chunks = list_vectors("user", user_id, filters={"paper_id": pid})
+        chunks.sort(
+            key=lambda row: (
+                int((row.get("metadata") or {}).get("chunk_index", 0)),
+                row["id"],
+            )
+        )
+        content = "\n\n".join(row.get("content") or "" for row in chunks)
 
         user_sources.append({
             "id": pid,
@@ -426,7 +426,10 @@ async def approve_pipeline(session_id: str, req: ApprovalRequest):
     
     if "user_approval" not in current_state.next:
         raise HTTPException(status_code=400, detail="Pipeline is not awaiting approval.")
-    
+
+    if not req.approved:
+        return {"status": "rejected"}
+
     state_updates = {"status": "approved"}
     if req.updated_outline:
         state_updates["outline"] = req.updated_outline

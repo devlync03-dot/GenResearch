@@ -11,18 +11,16 @@ def test_retrieve_chunks_reads_every_page_and_sorts_by_document_position(monkeyp
     ]
     offsets = []
 
-    class FakeCollection:
-        def get(self, *, where, limit, offset, include):
-            offsets.append(offset)
-            page = rows[offset:offset + limit]
-            return {
-                "ids": [row[0] for row in page],
-                "documents": [row[1] for row in page],
-                "metadatas": [row[2] for row in page],
-            }
+    def read_page(_user_id, _paper_id, offset):
+        offsets.append(offset)
+        page = rows[offset:offset + 2]
+        return [
+            {"id": chunk_id, "content": text, "metadata": metadata}
+            for chunk_id, text, metadata in page
+        ]
 
-    monkeypatch.setattr(summarization_agent, "CHROMA_PAGE_SIZE", 2)
-    monkeypatch.setattr(summarization_agent, "get_user_collection", lambda _user_id: FakeCollection())
+    monkeypatch.setattr(summarization_agent, "VECTOR_PAGE_SIZE", 2)
+    monkeypatch.setattr(summarization_agent, "_read_chunk_page", read_page)
 
     chunks = asyncio.run(summarization_agent._retrieve_chunks("user", "paper"))
 
@@ -135,8 +133,8 @@ def test_summary_targets_scale_with_paper_size_and_detail():
 def test_summary_uses_single_modal_model_for_section_analysis_and_synthesis():
     from services.llm_models import ROLE_MODEL_CHAINS
 
-    assert ROLE_MODEL_CHAINS["summarization_final"] == ["modal"]
-    assert ROLE_MODEL_CHAINS["summarization"] == ["modal"]
+    assert ROLE_MODEL_CHAINS["summarization_final"] == ["modal", "ollama_agent"]
+    assert ROLE_MODEL_CHAINS["summarization"] == ["modal", "ollama_agent"]
 
 
 def test_final_summary_drafts_report_sections_in_separate_requests_and_retries_truncation(monkeypatch):

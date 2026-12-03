@@ -58,6 +58,15 @@ def test_chat_ask_uses_llm_service_and_keeps_response_contract(monkeypatch, chat
     }
 
 
+def test_removed_document_search_route_returns_not_found(chat_client):
+    response = chat_client.post(
+        "/chat/search",
+        json={"user_id": "user-1", "query": "What does this paper discuss?"},
+    )
+
+    assert response.status_code == 404
+
+
 def test_chat_stream_emits_sources_tokens_and_done(monkeypatch, chat_client):
     async def fake_search(*args, **kwargs):
         return [_hit()]
@@ -120,8 +129,6 @@ def test_chat_stream_forwards_output_limit_warning(monkeypatch, chat_client):
     ]
 
 
-
-
 def test_extract_thinking_and_answer_tagged():
     raw = "<think>Let me analyze the documents. The study mentions meta-analysis.</think> The methodology used was meta-analysis."
     thinking, answer = llm_service.extract_thinking_and_answer(raw)
@@ -139,5 +146,3 @@ def test_extract_thinking_and_answer_untagged_monologue():
     assert "We are given a user question" in thinking
     assert "First, I need to scan" in thinking
     assert answer == "Based on the excerpts, the methodology was meta-analysis."
-
-

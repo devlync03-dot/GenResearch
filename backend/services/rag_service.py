@@ -1,6 +1,6 @@
 # ============================================================
 # GenResearch — RAG Service
-# Retrieval-Augmented Generation using ChromaDB and the shared LLM client
+# Retrieval-Augmented Generation using Supabase pgvector and the shared LLM client
 # ============================================================
 import asyncio
 import json
@@ -9,11 +9,15 @@ import re
 import time
 
 from config import settings
-from database.chroma_client import get_user_collection, get_session_collection
 from database.supabase_client import get_supabase
+from database.vector_store import search_vectors
 from services.doc_chat.intent import BROAD_INTENTS
 from services.embedder import embed_single
-from services.llm_service import call_llm, call_llm_stream, extract_thinking_and_answer
+from services.llm_service import (
+    call_llm,
+    call_llm_stream,
+    extract_thinking_and_answer,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +35,6 @@ _ref_start_cache: dict[str, tuple[float, int | None]] = {}
 _NUMBERED_REF_LINE = re.compile(r"(?m)^\s*\[\d+\]\s+\S")
 _AUTHOR_INITIALS = re.compile(r"\b[A-Z][a-z]+,\s+(?:[A-Z]\.\s*){1,3}")
 _YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
-
-
 def _looks_like_reference_list(text: str) -> bool:
     """True only for chunks that are mostly bibliography entries.
 
@@ -84,6 +86,12 @@ _QUERY_STOPWORDS = {
     "should", "now", "are", "was", "were", "been", "have", "has", "had",
     "paper", "papers", "document", "documents", "study", "studies", "author", "authors",
     "give", "tell", "show", "explain", "describe", "discuss", "find", "list",
+    "summarize", "summarise", "summary", "overview", "main",
+    "who", "whom", "whose", "they", "them", "their", "there", "it", "its",
+    "he", "she", "we", "you", "your", "our", "do", "does", "did", "done",
+    "use", "used", "using", "was", "were", "being", "been", "would", "could",
+    "should", "may", "might", "must", "can", "also", "much", "many", "more",
+    "please", "provide", "according",
 }
 
 
@@ -99,66 +107,60 @@ async def semantic_search(
     top_k: int = 5,
     paper_id: str | None = None,
     exclude_references: bool = False,
+    lexical_query: str | None = None,
 ) -> list[dict]:
     """
     Hybrid semantic + lexical search:
-    1. Embed query and retrieve candidate chunks from ChromaDB.
+    1. Embed query and retrieve candidate chunks from Supabase pgvector.
     2. Over-fetch using CHAT_FETCH_MULTIPLIER.
     3. Filter reference/bibliography lists if exclude_references is True.
     4. Boost candidates containing exact technical keywords and phrases.
     5. Return top hits sorted by hybrid score.
     """
     query_embedding = await embed_single(query)
-    collection = get_user_collection(user_id)
-
-    total = await asyncio.to_thread(collection.count)
-    if total == 0:
-        return []
-
-    where_filter = {"paper_id": paper_id} if paper_id else None
     multiplier = max(2, settings.CHAT_FETCH_MULTIPLIER)
     fetch_k = top_k * multiplier
-
     results = await asyncio.to_thread(
-        lambda: collection.query(
-            query_embeddings=[query_embedding],
-            n_results=min(max(fetch_k, top_k), total),
-            where=where_filter,
-            include=["documents", "metadatas", "distances"],
-        )
+        search_vectors,
+        "user",
+        user_id,
+        query_embedding,
+        max(fetch_k, top_k),
+        query_text=lexical_query if lexical_query is not None else query,
+        filters={"paper_id": paper_id} if paper_id else None,
     )
 
     hits: list[dict] = []
     keywords = _extract_query_keywords(query)
 
-    if results and results["ids"] and results["ids"][0]:
-        for i, doc_id in enumerate(results["ids"][0]):
-            metadata = results["metadatas"][0][i] or {}
-            doc_text = results["documents"][0][i] or ""
-            dist = results["distances"][0][i]
+    for row in results:
+        metadata = row.get("metadata") or {}
+        doc_text = row.get("content") or ""
+        dist = float(row["distance"])
 
-            # Hybrid lexical boost: reward exact keyword presence in text or section heading
-            text_lower = doc_text.lower()
-            heading_lower = str(metadata.get("section_heading", "")).lower()
-            combined_text = f"{text_lower} {heading_lower}"
-            kw_matches = sum(1 for kw in keywords if kw in combined_text) if keywords else 0
-            kw_ratio = (kw_matches / len(keywords)) if keywords else 0.0
+        # Hybrid lexical boost: reward exact keyword presence in text or section heading
+        text_lower = doc_text.lower()
+        heading_lower = str(metadata.get("section_heading", "")).lower()
+        combined_text = f"{text_lower} {heading_lower}"
+        kw_matches = sum(1 for kw in keywords if kw in combined_text) if keywords else 0
+        kw_ratio = (kw_matches / len(keywords)) if keywords else 0.0
 
-            dense_sim = max(0.0, 1.0 - dist)
-            hybrid_score = dense_sim + 0.20 * min(kw_ratio, 1.0)
+        dense_sim = max(0.0, 1.0 - dist)
+        database_hybrid_score = float(row.get("hybrid_score") or dense_sim)
+        hybrid_score = database_hybrid_score + 0.20 * min(kw_ratio, 1.0)
 
-            hits.append({
-                "id": doc_id,
-                "text": doc_text,
-                "metadata": metadata,
-                "paper_id": metadata.get("paper_id", ""),
-                "title": metadata.get("title", "Unknown"),
-                "chunk_index": metadata.get("chunk_index", 0),
-                "chunk_id": metadata.get("chunk_id", doc_id),
-                "page": metadata.get("page"),
-                "distance": dist,
-                "hybrid_score": hybrid_score,
-            })
+        hits.append({
+            "id": row["id"],
+            "text": doc_text,
+            "metadata": metadata,
+            "paper_id": metadata.get("paper_id", ""),
+            "title": metadata.get("title", "Unknown"),
+            "chunk_index": metadata.get("chunk_index", 0),
+            "chunk_id": metadata.get("chunk_id", row["id"]),
+            "page": metadata.get("page"),
+            "distance": dist,
+            "hybrid_score": hybrid_score,
+        })
 
     # Sort candidates by hybrid score descending
     hits.sort(key=lambda h: h["hybrid_score"], reverse=True)
@@ -191,38 +193,35 @@ async def semantic_search_session(
 ) -> list[dict]:
     """
     Session-scoped semantic search for the pipeline draft node.
-    Queries ONLY the session's ChromaDB collection — guarantees
+    Queries ONLY the session's Supabase vector scope — guarantees
     that chunks from different topics/sessions never leak.
     """
     if source_ids is not None and not source_ids:
         return []
 
     query_embedding = await embed_single(query)
-    collection = get_session_collection(session_id)
-
-    if collection.count() == 0:
-        return []
-
-    where_filter = {"source_id": {"$in": source_ids}} if source_ids is not None else None
-    results = collection.query(
-        query_embeddings=[query_embedding],
-        n_results=min(top_k, collection.count()),
-        where=where_filter,
-        include=["documents", "metadatas", "distances"],
+    results = await asyncio.to_thread(
+        search_vectors,
+        "session",
+        session_id,
+        query_embedding,
+        top_k,
+        query_text=query,
+        source_ids=source_ids,
     )
 
     hits: list[dict] = []
-    if results and results["ids"] and results["ids"][0]:
-        for i, doc_id in enumerate(results["ids"][0]):
-            hits.append({
-                "id": doc_id,
-                "text": results["documents"][0][i],
-                "metadata": results["metadatas"][0][i],
-                "source_id": results["metadatas"][0][i].get("source_id", ""),
-                "title": results["metadatas"][0][i].get("title", "Unknown"),
-                "chunk_index": results["metadatas"][0][i].get("chunk_index", 0),
-                "distance": results["distances"][0][i],
-            })
+    for row in results:
+        metadata = row.get("metadata") or {}
+        hits.append({
+            "id": row["id"],
+            "text": row.get("content") or "",
+            "metadata": metadata,
+            "source_id": metadata.get("source_id", ""),
+            "title": metadata.get("title", "Unknown"),
+            "chunk_index": metadata.get("chunk_index", 0),
+            "distance": float(row["distance"]),
+        })
 
     return hits
 
@@ -277,7 +276,9 @@ _FOLLOWUP_RE = re.compile(
 
 
 _AUTHOR_QUERY_RE = re.compile(
-    r"\b(?:who (?:wrote|authored|are the authors|is the author)|authors? of (?:this|the)|who wrote this|paper byline|written by)\b"
+    r"\b(?:who (?:wrote|authored|are the authors|is (?:an? )?author)|"
+    r"who is the author of (?:this|the)|authors? of (?:this|the)|"
+    r"who wrote this|paper byline|written by)\b"
     r"|^(?:who wrote|authors\??|who are the authors\??|byline\??)$",
     re.IGNORECASE,
 )

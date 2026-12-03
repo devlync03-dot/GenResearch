@@ -30,6 +30,10 @@ from services.doc_chat.intent import classify_intent, parse_requested_count
     ("Show the table of contents", "sections_list"),
     ("Summarize this paper", "summary"),
     ("What are the main conclusions?", "summary"),
+    ("What is this document about?", "summary"),
+    ("What was the topic discussed in this document?", "summary"),
+    ("What topic is discussed in this paper?", "summary"),
+    ("What does this paper focus on?", "summary"),
     ("What are the research gaps?", "gaps"),
     ("What are the main contributions?", "contributions"),
     ("What is future work here?", "future_work"),
@@ -53,31 +57,10 @@ def test_reference_heuristic_keeps_body_text_and_drops_bibliography():
     assert rag_service._looks_like_reference_list(bibliography) is True
 
 
-def _make_collection(rows):
-    class FakeCollection:
-        def __init__(self):
-            self.n_results = None
-
-        def count(self):
-            return len(rows)
-
-        def query(self, **kwargs):
-            self.n_results = kwargs["n_results"]
-            chosen = rows[: kwargs["n_results"]]
-            return {
-                "ids": [[r["id"] for r in chosen]],
-                "documents": [[r["text"] for r in chosen]],
-                "metadatas": [[{"paper_id": "p1", "title": "T", "page": r["page"]} for r in chosen]],
-                "distances": [[r["distance"] for r in chosen]],
-            }
-
-    return FakeCollection()
-
-
 def test_semantic_search_overfetches_and_batches_reference_lookup(monkeypatch):
     rows = [{"id": f"c{i}", "text": f"body {i}", "page": 2 if i < 3 else 20, "distance": 0.1 * (i + 1)} for i in range(9)]
-    collection = _make_collection(rows)
     calls = []
+    search_call = {}
 
     def fake_ref_pages(paper_ids):
         calls.append(list(paper_ids))
@@ -86,14 +69,26 @@ def test_semantic_search_overfetches_and_batches_reference_lookup(monkeypatch):
     async def fake_embed(query):
         return [1.0]
 
+    def fake_search_vectors(*args, **kwargs):
+        search_call["limit"] = args[3]
+        return [
+            {
+                "id": row["id"],
+                "content": row["text"],
+                "metadata": {"paper_id": "p1", "title": "T", "page": row["page"]},
+                "distance": row["distance"],
+            }
+            for row in rows
+        ]
+
     monkeypatch.setattr(rag_service, "embed_single", fake_embed)
-    monkeypatch.setattr(rag_service, "get_user_collection", lambda user_id: collection)
+    monkeypatch.setattr(rag_service, "search_vectors", fake_search_vectors)
     monkeypatch.setattr(rag_service, "_get_ref_start_pages_sync", fake_ref_pages)
     monkeypatch.setattr(settings, "CHAT_FETCH_MULTIPLIER", 3)
 
     hits = asyncio.run(rag_service.semantic_search("u", "q", top_k=3, exclude_references=True))
 
-    assert collection.n_results == 9            # over-fetched 3x
+    assert search_call["limit"] == 9             # over-fetched 3x
     assert [h["id"] for h in hits] == ["c0", "c1", "c2"]
     assert len(calls) == 1                      # one batched lookup, not one per chunk
 

@@ -1,41 +1,31 @@
 # ============================================================
-# GenResearch — ChromaDB Service
-# Store, retrieve, and delete paper chunks in ChromaDB
+# GenResearch — Supabase Vector Service
+# Store, retrieve, and delete embedded paper/session chunks
 # ============================================================
-import json
-
-from database.chroma_client import get_user_collection, get_session_collection
+from database.vector_store import delete_vectors, list_vectors, upsert_vectors
 from models.schemas import ChunkMetadata
 from services.embedder import embed_texts
 
 
-def _chroma_safe_metadata(meta: dict) -> dict:
-    """Convert structured metadata to Chroma-supported scalar values."""
-    safe: dict = {}
-    for key, value in meta.items():
-        if value is None:
-            continue
-        if isinstance(value, (list, dict)):
-            if not value:
-                continue
-            if isinstance(value, list) and all(isinstance(item, str) for item in value):
-                safe[key] = "; ".join(value)
-            else:
-                safe[key] = json.dumps(value, ensure_ascii=False)
-            continue
-        if isinstance(value, (str, int, float, bool)):
-            safe[key] = value
-    return safe
-
-
-def _verify_chunks_stored(collection, chunk_ids: list[str], paper_id: str) -> None:
-    """Fail indexing if Chroma did not persist every chunk that was submitted."""
-    stored = collection.get(where={"paper_id": paper_id}, include=[])
-    stored_ids = set(stored.get("ids") or [])
-    missing_ids = set(chunk_ids) - stored_ids
+def _verify_chunks_stored(
+    scope_type: str,
+    scope_id: str,
+    chunk_ids: list[str],
+    filter_key: str,
+    filter_value: str,
+) -> None:
+    """Fail indexing if Supabase did not persist every submitted chunk."""
+    stored = list_vectors(
+        scope_type,
+        scope_id,
+        filters={filter_key: filter_value},
+        include_content=False,
+    )
+    stored_ids = {row["id"] for row in stored}
+    missing_ids = set(chunk_ids).difference(stored_ids)
     if missing_ids:
         raise RuntimeError(
-            f"ChromaDB did not persist {len(missing_ids)} of {len(chunk_ids)} chunks for paper {paper_id}."
+            f"Supabase did not persist {len(missing_ids)} of {len(chunk_ids)} chunks."
         )
 
 
@@ -48,7 +38,7 @@ async def store_chunks(
     metadata: list[ChunkMetadata] | None = None,
 ) -> int:
     """
-    Embed and store text chunks in the user's ChromaDB collection.
+    Embed and store text chunks in the user's Supabase vector scope.
     Used by the legacy paper-upload pipeline (papers router).
     Returns the number of chunks stored.
     """
@@ -61,26 +51,27 @@ async def store_chunks(
     # Build IDs, documents, metadata, and embeddings lists
     ids = [item.chunk_id for item in metadata] if metadata else [f"{paper_id}_chunk_{i}" for i in range(len(chunks))]
     metadatas = [
-        _chroma_safe_metadata({
+        {
             "paper_id": paper_id,
             "user_id": user_id,
             "chunk_index": i,
             "title": title,
             "collection": collection_name,
             **(metadata[i].model_dump(exclude_none=True) if metadata else {}),
-        })
+        }
         for i in range(len(chunks))
     ]
 
-    # Upsert into ChromaDB
-    col = get_user_collection(user_id)
-    col.upsert(
-        ids=ids,
-        documents=chunks,
-        embeddings=embeddings,
-        metadatas=metadatas,
+    upsert_vectors(
+        "user",
+        user_id,
+        [
+            {"id": chunk_id, "content": text, "embedding": embedding, "metadata": meta}
+            for chunk_id, text, embedding, meta
+            in zip(ids, chunks, embeddings, metadatas, strict=True)
+        ],
     )
-    _verify_chunks_stored(col, ids, paper_id)
+    _verify_chunks_stored("user", user_id, ids, "paper_id", paper_id)
 
     return len(chunks)
 
@@ -112,7 +103,7 @@ async def store_chunks_session(
     tag: str = "scraped",
 ) -> int:
     """
-    Embed and store text chunks in a session-scoped ChromaDB collection.
+    Embed and store text chunks in a session-scoped Supabase vector scope.
     Used by the pipeline ingestion node — guarantees topic isolation.
     Returns the number of chunks stored.
     """
@@ -133,20 +124,16 @@ async def store_chunks_session(
         for i in range(len(chunks))
     ]
 
-    col = get_session_collection(session_id)
-    col.upsert(
-        ids=ids,
-        documents=chunks,
-        embeddings=embeddings,
-        metadatas=metadatas,
+    upsert_vectors(
+        "session",
+        session_id,
+        [
+            {"id": chunk_id, "content": text, "embedding": embedding, "metadata": meta}
+            for chunk_id, text, embedding, meta
+            in zip(ids, chunks, embeddings, metadatas, strict=True)
+        ],
     )
-    stored = col.get(where={"source_id": source_id}, include=[])
-    stored_ids = set(stored.get("ids") or [])
-    missing_ids = set(ids) - stored_ids
-    if missing_ids:
-        raise RuntimeError(
-            f"ChromaDB did not persist {len(missing_ids)} of {len(ids)} chunks for source {source_id}."
-        )
+    _verify_chunks_stored("session", session_id, ids, "source_id", source_id)
 
     return len(chunks)
 
@@ -156,13 +143,14 @@ def delete_paper_chunks(user_id: str, paper_id: str) -> int:
     Delete all chunks belonging to a paper from the user's collection.
     Returns the number of chunks deleted.
     """
-    col = get_user_collection(user_id)
-
-    # Find all chunk IDs for this paper
-    results = col.get(where={"paper_id": paper_id}, include=[])
-    chunk_ids = results.get("ids", [])
-
-    if chunk_ids:
-        col.delete(ids=chunk_ids)
-
-    return len(chunk_ids)
+    chunks = list_vectors(
+        "user",
+        user_id,
+        filters={"paper_id": paper_id},
+        include_content=False,
+    )
+    chunk_ids = [chunk["id"] for chunk in chunks]
+    return sum(
+        delete_vectors("user", user_id, ids=chunk_ids[index:index + 500])
+        for index in range(0, len(chunk_ids), 500)
+    )

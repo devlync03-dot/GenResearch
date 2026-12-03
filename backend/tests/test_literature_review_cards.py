@@ -6,6 +6,7 @@ from services.literature_review_cards import (
     chunk_budget_per_paper,
     clean_analysis,
     clean_card,
+    paper_label,
     quote_is_supported,
     section_word_guide,
     target_words,
@@ -27,6 +28,12 @@ def test_quote_check_requires_exact_evidence_fragments():
     assert quote_is_supported("The randomized trial found a modest improvement.", evidence)
     assert not quote_is_supported("The randomized trial proved a large improvement.", evidence)
     assert not quote_is_supported("test scores", evidence)
+
+
+def test_paper_label_preserves_full_document_title():
+    title = "Sociotechnical Safety Evaluation of Generative AI in Web Applications"
+
+    assert paper_label({"title": title}) == title
 
 
 def test_clean_card_uses_only_quote_verified_findings_in_comparison():
@@ -161,6 +168,21 @@ def test_context_budget_is_enforced_while_retaining_each_source_header():
     for source in registry:
         assert f"=== SOURCE {source['id']}" in context
         assert f"[{source['id']} | page 2]" in context
+
+
+def test_review_markup_separates_inline_heading_and_flags_extra_section():
+    from services.agents.literature_review_agent import _normalize_review_markup, _review_problems
+
+    review = _normalize_review_markup(
+        "The evidence indicates a concern. ## Problem statement\n\nMore evidence follows."
+    )
+
+    assert "concern.\n\n## Problem statement\n\nMore evidence follows." in review
+    assert any(
+        "Problem statement" in problem
+        for problem in _review_problems(review, [])
+        if "unexpected top-level" in problem
+    )
 
 
 def test_analysis_discards_invalid_ids_and_uncomparable_one_paper_differences():

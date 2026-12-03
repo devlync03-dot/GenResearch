@@ -553,8 +553,7 @@ def format_in_text_citation(entry: dict) -> str:
 
     if not authors:
         title = (entry.get("title") or "Untitled").strip()
-        short_title = title if len(title) <= 40 else title[:37].rstrip() + "..."
-        return f'("{short_title}", {year})'
+        return f'("{title}", {year})'
 
     if len(authors) == 1:
         return f"({_surname(authors[0])}, {year})"

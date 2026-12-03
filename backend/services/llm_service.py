@@ -24,7 +24,7 @@ _OUTPUT_LIMIT_MARKER = "[The response reached the model output limit and may be 
 
 
 class NonRetryableLLMError(Exception):
-    """Raised when retrying the configured Modal model will not help."""
+    """Raised when retrying the current provider request will not help."""
 
 
 _semaphores: dict[str, asyncio.Semaphore] = {}
@@ -51,16 +51,25 @@ def _model_semaphore(model_id: str, max_concurrent: int) -> asyncio.Semaphore:
 
 
 def _get_client(kind: str) -> httpx.AsyncClient:
-    """Reuse Modal API connections per event loop."""
+    """Reuse model-provider connections per event loop."""
     loop = asyncio.get_running_loop()
     clients = _clients_by_loop.setdefault(loop, {})
     client = clients.get(kind)
     if client is None or getattr(client, "is_closed", False):
-        timeout = httpx.Timeout(
-            connect=settings.MODAL_CONNECT_TIMEOUT,
-            read=settings.MODAL_READ_TIMEOUT,
-            write=30.0,
-            pool=30.0,
+        timeout = (
+            httpx.Timeout(
+                connect=settings.OLLAMA_CONNECT_TIMEOUT,
+                read=settings.OLLAMA_REQUEST_TIMEOUT,
+                write=30.0,
+                pool=30.0,
+            )
+            if kind.startswith("ollama")
+            else httpx.Timeout(
+                connect=settings.MODAL_CONNECT_TIMEOUT,
+                read=settings.MODAL_READ_TIMEOUT,
+                write=30.0,
+                pool=30.0,
+            )
         )
         client = httpx.AsyncClient(timeout=timeout)
         clients[kind] = client
@@ -68,7 +77,7 @@ def _get_client(kind: str) -> httpx.AsyncClient:
 
 
 async def close_llm_client() -> None:
-    """Close pooled Modal API connections during application shutdown."""
+    """Close pooled model-provider connections during application shutdown."""
     loop = asyncio.get_running_loop()
     for client in _clients_by_loop.pop(loop, {}).values():
         if not getattr(client, "is_closed", False):
@@ -76,7 +85,7 @@ async def close_llm_client() -> None:
 
 
 async def check_provider_readiness() -> dict:
-    """Check Modal generation access and the Ollama embedding model independently."""
+    """Check primary/fallback generation models and the Ollama embedding model."""
     timeout = httpx.Timeout(connect=2.0, read=3.0, write=3.0, pool=2.0)
     available: list[str] = []
     missing: list[str] = []
@@ -116,6 +125,7 @@ async def check_provider_readiness() -> dict:
             missing.append(f"modal:{settings.MODAL_MODEL}")
             errors.append("Modal API returned an invalid model inventory.")
 
+    ollama_models: set[str] = set()
     try:
         async with httpx.AsyncClient(timeout=timeout) as ollama_client:
             response = await ollama_client.get(
@@ -128,7 +138,7 @@ async def check_provider_readiness() -> dict:
         errors.append(f"Ollama returned HTTP {error.response.status_code}.")
     except httpx.RequestError as error:
         missing.append(f"ollama:{settings.OLLAMA_EMBED_MODEL}")
-        errors.append(f"Could not reach Ollama embeddings ({type(error).__name__}).")
+        errors.append(f"Could not reach Ollama ({type(error).__name__}).")
     except ValueError:
         missing.append(f"ollama:{settings.OLLAMA_EMBED_MODEL}")
         errors.append("Ollama returned an invalid model inventory.")
@@ -139,6 +149,22 @@ async def check_provider_readiness() -> dict:
             for model in (models if isinstance(models, list) else [])
             if isinstance(model, dict) and isinstance(model.get("name"), str)
         }
+        ollama_models = names
+        available_ollama_names = names | {
+            f"{name}:latest" for name in names if ":" not in name
+        }
+        configured_ollama_models = dict.fromkeys((
+            settings.OLLAMA_CHAT_MODEL,
+            settings.OLLAMA_AGENT_MODEL,
+        ))
+        for model_name in configured_ollama_models:
+            if (
+                model_name in available_ollama_names
+                or f"{model_name}:latest" in available_ollama_names
+            ):
+                available.append(f"ollama:{model_name}")
+            else:
+                missing.append(f"ollama:{model_name}")
         if (
             settings.OLLAMA_EMBED_MODEL in names
             or f"{settings.OLLAMA_EMBED_MODEL}:latest" in names
@@ -147,8 +173,33 @@ async def check_provider_readiness() -> dict:
         else:
             missing.append(f"ollama:{settings.OLLAMA_EMBED_MODEL}")
 
+    for model_name in dict.fromkeys((settings.OLLAMA_CHAT_MODEL, settings.OLLAMA_AGENT_MODEL)):
+        if (
+            f"ollama:{model_name}" not in available
+            and f"ollama:{model_name}" not in missing
+        ):
+            missing.append(f"ollama:{model_name}")
+
+    modal_available = f"modal:{settings.MODAL_MODEL}" in available
+    fallback_models_available = all(
+        any(
+            name in ollama_models or f"{name}:latest" in ollama_models
+            for name in configured_names
+        )
+        for configured_names in (
+            {settings.OLLAMA_CHAT_MODEL},
+            {settings.OLLAMA_AGENT_MODEL},
+        )
+    )
+    embedding_available = (
+        f"ollama:{settings.OLLAMA_EMBED_MODEL}" in available
+    )
     return {
-        "status": "ok" if not missing else "not_ready",
+        "status": (
+            "ok"
+            if (modal_available or fallback_models_available) and embedding_available
+            else "not_ready"
+        ),
         "available_models": available,
         "missing_models": missing,
         "errors": errors,
@@ -184,7 +235,7 @@ async def _post_with_retry(
             if attempt >= _MAX_TRANSIENT_RETRIES:
                 raise
         await asyncio.sleep(_TRANSIENT_RETRY_DELAY_SECONDS * (attempt + 1))
-    raise RuntimeError("Modal request retry loop exited unexpectedly.")
+    raise RuntimeError("Provider request retry loop exited unexpectedly.")
 
 
 _UNTAGGED_REASONING_PREFIXES = (
@@ -372,6 +423,74 @@ def _modal_model_spec() -> ModelSpec:
         num_ctx=settings.MODAL_CONTEXT,
         provider="modal",
     )
+
+
+def _ollama_model_spec(agent_role: str) -> ModelSpec:
+    if agent_role in {"chat", "chat_map", "chat_reduce"}:
+        return ModelSpec(
+            "ollama_chat",
+            settings.OLLAMA_CHAT_MODEL,
+            max_concurrent=settings.OLLAMA_CHAT_MAX_CONCURRENT,
+            num_ctx=settings.OLLAMA_CHAT_CONTEXT,
+            provider="ollama",
+        )
+    return ModelSpec(
+        "ollama_agent",
+        settings.OLLAMA_AGENT_MODEL,
+        max_concurrent=settings.OLLAMA_AGENT_MAX_CONCURRENT,
+        num_ctx=settings.OLLAMA_AGENT_CONTEXT,
+        provider="ollama",
+    )
+
+
+async def _call_ollama_once(
+    messages: list[dict],
+    *,
+    agent_role: str,
+    temperature: float,
+    max_tokens: int,
+    json_mode: bool,
+    context_limit: int | None = None,
+) -> tuple[str, dict]:
+    spec = _ollama_model_spec(agent_role)
+    options = {
+        "temperature": temperature,
+        "top_p": settings.MODAL_TOP_P,
+        "num_predict": max(1, max_tokens),
+        "num_ctx": context_limit or spec.num_ctx,
+    }
+    payload: dict = {
+        "model": spec.model_id,
+        "messages": messages,
+        "stream": False,
+        "options": options,
+        "keep_alive": settings.OLLAMA_KEEP_ALIVE,
+    }
+    if json_mode:
+        payload["format"] = "json"
+
+    async with _semaphore(spec):
+        response = await _post_with_retry(
+            _get_client("ollama"),
+            f"{settings.OLLAMA_BASE_URL.rstrip('/')}/api/chat",
+            payload,
+        )
+    try:
+        data = response.json()
+    except ValueError as error:
+        raise NonRetryableLLMError("Ollama returned an invalid chat response.") from error
+    message = data.get("message") if isinstance(data, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str) or not content.strip():
+        raise NonRetryableLLMError("Ollama returned an empty chat response.")
+    content = _strip_think_blocks(content)
+    if not content:
+        raise NonRetryableLLMError("Ollama returned no user-facing response.")
+    usage = {
+        "prompt_eval_count": data.get("prompt_eval_count", 0),
+        "eval_count": data.get("eval_count", 0),
+    }
+    return content, usage
 
 
 def _modal_headers() -> dict[str, str]:
@@ -618,14 +737,13 @@ async def _call_modal_chat_stream(
                             raise NonRetryableLLMError(
                                 "Modal API returned an invalid streaming response."
                             ) from error
-                        emitted = True
                         choices = chunk.get("choices")
                         choice = choices[0] if isinstance(choices, list) and choices else {}
                         delta = choice.get("delta") if isinstance(choice, dict) else None
                         content = delta.get("content") if isinstance(delta, dict) else None
                         if isinstance(content, str) and content:
                             for event in _filter_chat_events(content, state):
-                                emitted = True
+                                emitted = emitted or event[0] == "token"
                                 yield event
                         if isinstance(choice, dict) and choice.get("finish_reason") == "length":
                             response_limit_reached = True
@@ -674,6 +792,65 @@ async def _call_modal_chat_stream(
                     else "The Modal chat request failed or timed out. Try again or use a shorter question."
                 )
                 raise NonRetryableLLMError(message) from error
+
+
+async def _call_ollama_chat_stream(
+    messages: list[dict],
+    *,
+    agent_role: str,
+    temperature: float,
+    max_tokens: int,
+    context_limit: int | None = None,
+) -> AsyncIterator[tuple[str, str]]:
+    spec = _ollama_model_spec(agent_role)
+    payload = {
+        "model": spec.model_id,
+        "messages": messages,
+        "stream": True,
+        "keep_alive": settings.OLLAMA_KEEP_ALIVE,
+        "options": {
+            "temperature": temperature,
+            "top_p": settings.MODAL_TOP_P,
+            "num_predict": max(1, max_tokens),
+            "num_ctx": context_limit or spec.num_ctx,
+        },
+    }
+    state: dict = {}
+    emitted = False
+    response_limit_reached = False
+    async with _semaphore(spec):
+        async with _get_client("ollama").stream(
+            "POST",
+            f"{settings.OLLAMA_BASE_URL.rstrip('/')}/api/chat",
+            json=payload,
+        ) as response:
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                except json.JSONDecodeError as error:
+                    raise NonRetryableLLMError(
+                        "Ollama returned an invalid streaming response."
+                    ) from error
+                message = data.get("message") if isinstance(data, dict) else None
+                content = message.get("content") if isinstance(message, dict) else None
+                if isinstance(content, str) and content:
+                    events = _filter_chat_events(content, state)
+                    for event in events:
+                        emitted = True
+                        yield event
+                if isinstance(data, dict) and data.get("done"):
+                    response_limit_reached = data.get("done_reason") == "length"
+
+    for event in _filter_chat_events("", state, final=True):
+        emitted = True
+        yield event
+    if not emitted or not state.get("answer_seen"):
+        raise NonRetryableLLMError("Ollama returned no user-facing chat response.")
+    if response_limit_reached:
+        yield ("warning", "The model reached its output limit. This answer may be incomplete.")
 
 
 def _strip_think_blocks(text: str) -> str:
@@ -763,10 +940,51 @@ async def call_llm(
     )
 
     if agent_role == "chat":
-        answer, _ = await _call_modal_chat_once(
-            messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
+        started_at = time.perf_counter()
+        try:
+            answer, usage = await _call_modal_chat_once(
+                messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            model_id = settings.MODAL_MODEL
+        except Exception as modal_error:
+            logger.warning(
+                "llm_primary_failed_using_fallback",
+                extra={"agent_role": agent_role, "fallback_provider": "ollama"},
+                exc_info=True,
+            )
+            fallback_messages = list(messages)
+            if fallback_messages and fallback_messages[0].get("role") == "system":
+                fallback_messages[0] = {
+                    **fallback_messages[0],
+                    "content": f"{fallback_messages[0]['content']}\n\n{_CHAT_RESPONSE_SYSTEM}",
+                }
+            try:
+                answer, usage = await _call_ollama_once(
+                    fallback_messages,
+                    agent_role=agent_role,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    json_mode=False,
+                )
+                model_id = _ollama_model_spec(agent_role).model_id
+            except Exception as fallback_error:
+                logger.exception(
+                    "llm_fallback_failed",
+                    extra={"agent_role": agent_role, "fallback_provider": "ollama"},
+                )
+                raise RuntimeError(
+                    f"Both primary and fallback LLM requests failed for role '{agent_role}'. "
+                    f"Primary: {modal_error}; Ollama fallback: {fallback_error}"
+                ) from fallback_error
+        _track_in_background(
+            agent_role=agent_role,
+            model_id=model_id,
+            prompt=prompt,
+            usage=usage,
+            latency_ms=int((time.perf_counter() - started_at) * 1000),
+            user_id=request_context.get_user_id(),
         )
         return answer
 
@@ -857,11 +1075,31 @@ async def call_llm(
         )
         if progress_callback:
             await progress_callback(
-                f"The Modal request for {spec.model_id} failed; no LLM fallback is configured."
+                f"The primary model request failed; trying the configured Ollama fallback."
             )
-        raise RuntimeError(
-            f"Modal request failed for role '{agent_role}': {error}"
-        ) from error
+        try:
+            result, usage = await _call_ollama_once(
+                messages,
+                agent_role=agent_role,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                json_mode=bool(json_mode),
+                context_limit=context_limit,
+            )
+            spec = _ollama_model_spec(agent_role)
+        except Exception as fallback_error:
+            logger.exception(
+                "llm_fallback_failed",
+                extra={"agent_role": agent_role, "model": _ollama_model_spec(agent_role).model_id},
+            )
+            if progress_callback:
+                await progress_callback(
+                    "The primary model and configured Ollama fallback both failed."
+                )
+            raise RuntimeError(
+                f"Both primary and fallback LLM requests failed for role '{agent_role}'. "
+                f"Primary: {error}; Ollama fallback: {fallback_error}"
+            ) from fallback_error
 
     logger.info(
         "llm_response",
@@ -899,15 +1137,61 @@ async def call_llm_stream(
             ([{"role": "system", "content": system}] if system else [])
             + [{"role": "user", "content": prompt}]
         )
-        async for event_type, chunk in _call_modal_chat_stream(
-            messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-        ):
-            if emit_events:
-                yield (event_type, chunk)
-            elif event_type == "token":
-                yield chunk
+        emitted = False
+        try:
+            async for event_type, chunk in _call_modal_chat_stream(
+                messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            ):
+                if event_type == "token":
+                    emitted = True
+                if emit_events:
+                    yield (event_type, chunk)
+                elif event_type == "token":
+                    yield chunk
+        except Exception as modal_error:
+            if emitted:
+                logger.exception(
+                    "llm_primary_stream_failed_after_output",
+                    extra={"agent_role": agent_role},
+                )
+                raise RuntimeError(
+                    "The primary chat stream failed after output began; fallback was not "
+                    "started to avoid duplicating the response."
+                ) from modal_error
+            logger.warning(
+                "llm_primary_stream_failed_using_fallback",
+                extra={"agent_role": agent_role, "fallback_provider": "ollama"},
+                exc_info=True,
+            )
+            fallback_messages = list(messages)
+            if fallback_messages and fallback_messages[0].get("role") == "system":
+                fallback_messages[0] = {
+                    **fallback_messages[0],
+                    "content": f"{fallback_messages[0]['content']}\n\n{_CHAT_RESPONSE_SYSTEM}",
+                }
+            try:
+                async for event_type, chunk in _call_ollama_chat_stream(
+                    fallback_messages,
+                    agent_role=agent_role,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    context_limit=context_limit,
+                ):
+                    if emit_events:
+                        yield (event_type, chunk)
+                    elif event_type == "token":
+                        yield chunk
+            except Exception as fallback_error:
+                logger.exception(
+                    "llm_fallback_stream_failed",
+                    extra={"agent_role": agent_role, "fallback_provider": "ollama"},
+                )
+                raise RuntimeError(
+                    f"Both primary and fallback chat streams failed. "
+                    f"Primary: {modal_error}; Ollama fallback: {fallback_error}"
+                ) from fallback_error
         return
 
     messages = (
@@ -937,9 +1221,36 @@ async def call_llm_stream(
             json_mode=False,
             reasoning_effort="none",
         )
+        model_id = settings.MODAL_MODEL
+    except Exception as error:
+        logger.exception(
+            "llm_primary_stream_failed_using_fallback",
+            extra={"agent_role": agent_role, "fallback_provider": "ollama"},
+        )
+        try:
+            result, usage = await _call_ollama_once(
+                messages,
+                agent_role=agent_role,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                json_mode=False,
+                context_limit=context_limit,
+            )
+            model_id = _ollama_model_spec(agent_role).model_id
+        except Exception as fallback_error:
+            logger.exception(
+                "llm_fallback_stream_failed",
+                extra={"agent_role": agent_role, "fallback_provider": "ollama"},
+            )
+            raise RuntimeError(
+                f"Both primary and fallback LLM stream requests failed for role '{agent_role}'. "
+                f"Primary: {error}; Ollama fallback: {fallback_error}"
+            ) from fallback_error
+
+    try:
         _track_in_background(
             agent_role=agent_role,
-            model_id=settings.MODAL_MODEL,
+            model_id=model_id,
             prompt=prompt,
             usage=usage,
             latency_ms=int((time.perf_counter() - started_at) * 1000),

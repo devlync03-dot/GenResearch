@@ -23,12 +23,18 @@ class Settings:
         ).split(",")
         if origin.strip()
     ]
-    # Ollama is used only for document and query embeddings.
+    # Ollama provides embeddings and the generation fallback when Modal is unavailable.
     OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     OLLAMA_CONNECT_TIMEOUT: float = float(os.getenv("OLLAMA_CONNECT_TIMEOUT", "5"))
     OLLAMA_REQUEST_TIMEOUT: float = float(os.getenv("OLLAMA_REQUEST_TIMEOUT", "600"))
     OLLAMA_KEEP_ALIVE: str = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
     OLLAMA_EMBED_MODEL: str = os.getenv("OLLAMA_EMBED_MODEL", "nomic-embed-text")
+    OLLAMA_CHAT_MODEL: str = os.getenv("OLLAMA_CHAT_MODEL", "qwen3:8b")
+    OLLAMA_AGENT_MODEL: str = os.getenv("OLLAMA_AGENT_MODEL", "qwen3:8b")
+    OLLAMA_CHAT_CONTEXT: int = int(os.getenv("OLLAMA_CHAT_CONTEXT", "16384"))
+    OLLAMA_AGENT_CONTEXT: int = int(os.getenv("OLLAMA_AGENT_CONTEXT", "16384"))
+    OLLAMA_CHAT_MAX_CONCURRENT: int = int(os.getenv("OLLAMA_CHAT_MAX_CONCURRENT", "2"))
+    OLLAMA_AGENT_MAX_CONCURRENT: int = int(os.getenv("OLLAMA_AGENT_MAX_CONCURRENT", "2"))
     OLLAMA_EMBED_PREFIXES: bool = os.getenv(
         "OLLAMA_EMBED_PREFIXES", "false"
     ).lower() in ("true", "1", "yes")
@@ -75,12 +81,6 @@ class Settings:
     # Supabase
     SUPABASE_URL: str = os.getenv("SUPABASE_URL", "")
     SUPABASE_SERVICE_KEY: str = os.getenv("SUPABASE_SERVICE_KEY", "")
-
-    # ChromaDB
-    CHROMA_PERSIST_PATH: str = os.getenv(
-        "CHROMA_PERSIST_PATH",
-        str(Path(__file__).resolve().parent / "chroma_db"),
-    )
 
     # Chunking
     CHUNK_SIZE: int = int(os.getenv("CHUNK_SIZE", "512"))

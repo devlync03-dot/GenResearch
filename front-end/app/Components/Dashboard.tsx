@@ -104,7 +104,7 @@ function SideItem({ icon, label, active, badge, onClick }: {
 type TaskStatus = "completed" | "processing" | "pending" | "failed";
 interface Task {
   id: string; title: string; agent: string; papers: number;
-  status: TaskStatus; time: string; score?: number;
+  status: TaskStatus; time: string; score?: number; agentType: DBTask["agent_type"];
 }
 
 function TaskCard({ task, onOpen }: { task: Task; onOpen: () => void }) {
@@ -146,7 +146,7 @@ function TaskCard({ task, onOpen }: { task: Task; onOpen: () => void }) {
       </div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <span style={{ fontFamily: "'Crimson Pro', Georgia, serif", fontSize: 12, color: C.inkLight }}>{task.time}</span>
-        {task.score !== undefined && (
+        {task.agentType === "proposal" && task.score !== undefined && (
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <span style={{ fontFamily: "'Crimson Pro', Georgia, serif", fontSize: 11, color: C.inkLight }}>Quality</span>
             <span style={{ fontFamily: "'Playfair Display', serif", fontSize: 14, fontWeight: 700, color: C.gold }}>{task.score}</span>
@@ -302,8 +302,10 @@ export default function Dashboard({ onNavigateHome }: { onNavigateHome?: () => v
     papers: t.paper_count,
     status: t.status as Task["status"],
     time: new Date(t.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-    score: t.quality_score ?? undefined,
+    score: t.agent_type === "proposal" ? t.quality_score ?? undefined : undefined,
+    agentType: t.agent_type,
   }));
+  const proposalResults = dbResults.filter(result => result.type === "proposal");
 
   const navItems = [
     { icon: "⌂", label: "Dashboard" },
@@ -333,7 +335,8 @@ export default function Dashboard({ onNavigateHome }: { onNavigateHome?: () => v
       const isResult = "task_id" in item;
       const time = new Date(item.created_at).toLocaleString("en-US", { hour: "numeric", minute: "numeric", hour12: true });
       if (isResult) {
-        return { icon: "✓", text: `**${item.title}** completed · Score ${item.score}/100`, time: `Today, ${time}`, color: C.green };
+        const scoreLabel = item.type === "proposal" ? ` · Score ${item.score}/100` : "";
+        return { icon: "✓", text: `**${item.title}** completed${scoreLabel}`, time: `Today, ${time}`, color: C.green };
       } else {
         const t = item as DBTask;
         if (t.status === "processing") return { icon: "◉", text: `**${getTaskAgentLabel(t.agent_type, t.title)}** started for ${t.title}`, time: `Today, ${time}`, color: C.gold };
@@ -404,7 +407,18 @@ export default function Dashboard({ onNavigateHome }: { onNavigateHome?: () => v
               <StatCard icon="📄" label="Papers" value={dbPapers.length} sub="Library size" />
               <StatCard icon="✓" label="Completed" value={dbTasks.filter(t => t.status === "completed").length} sub="Tasks finished" color={C.green} />
               <StatCard icon="⚙" label="Running" value={dbTasks.filter(t => t.status === "processing").length} sub="Active agents" color={C.gold} />
-              <StatCard icon="◈" label="Avg Score" value={dbResults.length ? Math.round(dbResults.reduce((a, b) => a + b.score, 0) / dbResults.length) : 0} sub="Quality avg" color={C.sienna} />
+              <StatCard
+                icon="◈"
+                label="Proposal Avg Score"
+                value={proposalResults.length
+                  ? Math.round(
+                      proposalResults.reduce((total, result) => total + result.score, 0)
+                      / proposalResults.length
+                    )
+                  : 0}
+                sub="Proposal quality average"
+                color={C.sienna}
+              />
             </div>
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 320px", gap: 24 }}>

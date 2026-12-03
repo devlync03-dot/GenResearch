@@ -69,6 +69,11 @@ _PATTERNS: list[tuple[str, list[str]]] = [
         r"\bcontributions?\b",
     ]),
     ("summary", [
+        r"\bwhat is (?:this|the) (?:document|paper|study) about\b",
+        r"\bwhat (?:is|was) the topic (?:discussed|covered|addressed) in (?:this|the) (?:document|paper|study)\b",
+        r"\bwhat topic (?:is|was) discussed in (?:this|the) (?:document|paper|study)\b",
+        r"\bwhat does (?:this|the) (?:document|paper|study) (?:cover|discuss|focus on)\b",
+        r"\b(?:describe|explain) the (?:main )?(?:topic|subject|focus) of (?:this|the) (?:document|paper|study)\b",
         r"\bsummary\b",
         r"\bsummari[sz]e\b",
         r"\boverview of (?:the|this)\b",

@@ -1,20 +1,11 @@
 import asyncio
-from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from database import chroma_client
 from routers import papers as papers_router
 from scripts import reindex_papers
-
-
-def test_relative_chroma_path_is_anchored_to_backend_directory(monkeypatch):
-    monkeypatch.setattr(chroma_client.settings, "CHROMA_PERSIST_PATH", "./chroma_db")
-
-    expected = Path(chroma_client.__file__).resolve().parents[1] / "chroma_db"
-    assert Path(chroma_client._persist_path()) == expected.resolve()
 
 
 def test_index_pdf_uses_fallback_chunker_and_requires_stored_chunks(monkeypatch):
@@ -51,7 +42,7 @@ def test_index_pdf_uses_fallback_chunker_and_requires_stored_chunks(monkeypatch)
         asyncio.run(papers_router._index_pdf("user-1", "paper-1", "Paper", "Library", b"%PDF"))
 
 
-def test_list_papers_includes_live_chroma_vector_counts(monkeypatch):
+def test_list_papers_includes_live_supabase_vector_counts(monkeypatch):
     rows = [
         {"id": "paper-with-vectors", "status": "indexed", "chunks": 3},
         {"id": "paper-without-vectors", "status": "indexed", "chunks": 0},
@@ -74,22 +65,16 @@ def test_list_papers_includes_live_chroma_vector_counts(monkeypatch):
         def table(self, _):
             return Query()
 
-    class FakeCollection:
-        def count(self):
-            return 3
-
-        def get(self, **kwargs):
-            assert kwargs["where"] == {"paper_id": {"$in": [row["id"] for row in rows]}}
-            return {
-                "metadatas": [
-                    {"paper_id": "paper-with-vectors"},
-                    {"paper_id": "paper-with-vectors"},
-                    {"paper_id": "paper-with-vectors"},
-                ]
-            }
-
     monkeypatch.setattr(papers_router, "get_supabase", lambda: FakeSupabase())
-    monkeypatch.setattr(papers_router, "get_user_collection", lambda _: FakeCollection())
+    monkeypatch.setattr(
+        papers_router,
+        "count_paper_chunks",
+        lambda _user, paper_ids: (
+            {"paper-with-vectors": 3}
+            if "paper-with-vectors" in paper_ids
+            else {}
+        ),
+    )
     app = FastAPI()
     app.include_router(papers_router.router)
 
@@ -103,10 +88,6 @@ def test_reindex_marks_recovered_paper_indexed(monkeypatch, tmp_path):
     pdf_path = tmp_path / "paper.pdf"
     pdf_path.write_bytes(b"%PDF")
     updates = []
-
-    class FakeCollection:
-        def get(self, **kwargs):
-            return {"ids": []}
 
     class UpdateQuery:
         def update(self, payload):
@@ -148,7 +129,12 @@ def test_reindex_marks_recovered_paper_indexed(monkeypatch, tmp_path):
     monkeypatch.setattr(reindex_papers, "extract_tables", lambda _: [])
     monkeypatch.setattr(reindex_papers, "chunk_document", lambda *args: [])
     monkeypatch.setattr(reindex_papers, "chunk_text", lambda _: ["Extracted text."])
-    monkeypatch.setattr(reindex_papers, "get_user_collection", lambda _: FakeCollection())
+    monkeypatch.setattr(
+        reindex_papers,
+        "list_vectors",
+        lambda *_args, **_kwargs: [],
+    )
+    monkeypatch.setattr(reindex_papers, "delete_vectors", lambda *_args, **_kwargs: 0)
     monkeypatch.setattr(reindex_papers, "store_chunks", fake_store_chunks)
     monkeypatch.setattr(reindex_papers, "get_supabase", lambda: FakeSupabase())
 

@@ -557,7 +557,7 @@ def test_full_text_source_mismatch_is_flagged_without_searching_replacements(mon
     assert audit["claims"][0]["evidence_excerpt"] == "The treatment did not reduce symptoms in the trial."
 
 
-def test_reference_year_mismatch_is_not_verified(monkeypatch):
+def test_reference_year_difference_of_one_is_accepted(monkeypatch):
     async def canonical_metadata(_reference):
         return {
             "title": "A verified paper",
@@ -579,24 +579,37 @@ def test_reference_year_mismatch_is_not_verified(monkeypatch):
         year=2020,
     )))
 
+    assert result["verification_status"] == "verified"
+    assert result["metadata_matches"] is True
+
+
+def test_reference_year_mismatch_is_not_verified(monkeypatch):
+    async def canonical_metadata(_reference):
+        return {
+            "title": "A verified paper",
+            "authors": ["Alice Smith"],
+            "year": 2022,
+            "venue": "Research Journal",
+            "doi": "10.1234/paper",
+            "url": "https://doi.org/10.1234/paper",
+            "citation_count": 1,
+            "is_retracted": False,
+            "retraction_status": "not_indicated",
+        }
+
+    monkeypatch.setattr(citation_agent, "_lookup_crossref_title", canonical_metadata)
+    result = asyncio.run(citation_agent._verify_reference(ReferenceEntry(
+        raw="Smith J (2020) A verified paper. Research Journal.",
+        authors="Smith J",
+        title="A verified paper",
+        year=2020,
+    )))
+
     assert result["verification_status"] == "metadata_mismatch"
     assert result["metadata_matches"] is False
 
 
 def test_arxiv_reference_flags_matching_published_version(monkeypatch):
-    async def arxiv_search(_query, limit=3):
-        return {
-            "status": "success",
-            "results": [{
-                "title": "A study of evidence",
-                "authors": "Alice Smith",
-                "year": 2020,
-                "url": "https://arxiv.org/abs/2301.00001",
-                "doi": "",
-                "abstract_snippet": "Evidence was examined.",
-            }],
-        }
-
     async def crossref_search(_query, limit=3):
         return {
             "status": "success",
@@ -609,9 +622,20 @@ def test_arxiv_reference_flags_matching_published_version(monkeypatch):
             }],
         }
 
-    citation_agent._source_cache.pop("arxiv:arxiv:2301.00001", None)
     citation_agent._source_cache.pop("arxiv:2301.00001", None)
-    monkeypatch.setattr(citation_agent, "search_arxiv", arxiv_search)
+
+    async def arxiv_entry(_arxiv_id):
+        return {
+            "title": "A study of evidence",
+            "authors": ["Alice Smith"],
+            "year": 2020,
+            "venue": None,
+            "doi": None,
+            "url": "https://arxiv.org/abs/2301.00001",
+            "abstract_excerpt": "Evidence was examined.",
+        }
+
+    monkeypatch.setattr(citation_agent, "_fetch_arxiv_entry", arxiv_entry)
     monkeypatch.setattr(citation_agent, "search_crossref", crossref_search)
     result = asyncio.run(citation_agent._verify_reference(ReferenceEntry(
         raw="Smith A (2020) A study of evidence. arXiv:2301.00001",

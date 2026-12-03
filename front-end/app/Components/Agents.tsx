@@ -12,29 +12,17 @@ const CitationScreen = dynamic(() => import("./CitationScreen"));
 const ProposalDraftScreen = dynamic(() => import("./ProposalDraftScreen"));
 
 interface Agent {
-  id: string; name: string; desc: string; status: "online" | "busy" | "offline";
-  tasks: number; avgScore: number; color: string; icon: string; usage: number;
+  id: string; name: string; desc: string;
+  tasks: number; avgScore: number | null; color: string; icon: string; usage: number;
   agentType: string;
 }
 
 const AGENT_CONFIG: Omit<Agent, "tasks" | "avgScore" | "usage">[] = [
-  { id: "1", name: "Summarization Agent", desc: "Extracts key findings, methodologies, and contributions from research papers into clear, structured summaries.", status: "online", color: C.gold, icon: "◈", agentType: "summarization" },
-  { id: "2", name: "Literature Review Agent", desc: "Analyzes multiple papers to produce comparative reviews, identifying research gaps and thematic connections.", status: "online", color: C.sienna, icon: "◉", agentType: "literature_review" },
-  { id: "3", name: "Citation Review Agent", desc: "Audits document claims against cited references, finds additional evidence on request, and lets you review changes in-document.", status: "online", color: C.umber, icon: "◎", agentType: "citation" },
-  { id: "4", name: "Proposal Drafting Agent", desc: "Transforms research ideas into structured, polished proposals with proper academic tone and organization. Uses LangGraph orchestration.", status: "online", color: C.inkMid, icon: "◐", agentType: "proposal" },
+  { id: "1", name: "Summarization Agent", desc: "Extracts key findings, methodologies, and contributions from research papers into clear, structured summaries.", color: C.gold, icon: "◈", agentType: "summarization" },
+  { id: "2", name: "Literature Review Agent", desc: "Analyzes multiple papers to produce comparative reviews, identifying research gaps and thematic connections.", color: C.sienna, icon: "◉", agentType: "literature_review" },
+  { id: "3", name: "Citation Review Agent", desc: "Audits document claims against cited references, finds additional evidence on request, and lets you review changes in-document.", color: C.umber, icon: "◎", agentType: "citation" },
+  { id: "4", name: "Proposal Drafting Agent", desc: "Transforms research ideas into structured, polished proposals with proper academic tone and organization. Uses LangGraph orchestration.", color: C.inkMid, icon: "◐", agentType: "proposal" },
 ];
-
-function StatusDot({ status }: { status: Agent["status"] }) {
-  const c = status === "online" ? C.green : status === "busy" ? C.goldLight : C.inkLight;
-  return (
-    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-      <div style={{ width: 7, height: 7, borderRadius: "50%", background: c, boxShadow: status === "online" ? `0 0 6px ${c}88` : "none" }} />
-      <span style={{ fontFamily: "'Crimson Pro', Georgia, serif", fontSize: 11, fontWeight: 600, color: c, letterSpacing: "0.08em", textTransform: "uppercase" }}>
-        {status}
-      </span>
-    </div>
-  );
-}
 
 function AgentCard({ agent, onOpen }: { agent: Agent; onOpen: (type: string) => void }) {
   const [hov, setHov] = useState(false);
@@ -44,21 +32,27 @@ function AgentCard({ agent, onOpen }: { agent: Agent; onOpen: (type: string) => 
       
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 16 }}>
         <div style={{ width: 44, height: 44, borderRadius: 4, background: `${agent.color}18`, border: `1px solid ${agent.color}33`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20 }}>{agent.icon}</div>
-        <StatusDot status={agent.status} />
       </div>
 
       <div style={{ fontFamily: "'Playfair Display', serif", fontSize: 17, fontWeight: 700, color: C.inkDark, marginBottom: 8 }}>{agent.name}</div>
       <p style={{ ...bodyText, fontSize: 13.5, marginBottom: 18, lineHeight: 1.6 }}>{agent.desc}</p>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 16 }}>
+      <div style={{
+        display: "grid",
+        gridTemplateColumns: agent.avgScore === null ? "1fr" : "1fr 1fr",
+        gap: 12,
+        marginBottom: 16,
+      }}>
         <div>
           <div style={{ fontFamily: "'Playfair Display', serif", fontSize: 22, fontWeight: 900, color: C.inkDark }}>{agent.tasks}</div>
           <div style={{ ...sectionLabel, fontSize: 10 }}>Tasks Done</div>
         </div>
-        <div>
-          <div style={{ fontFamily: "'Playfair Display', serif", fontSize: 22, fontWeight: 900, color: agent.color }}>{agent.avgScore}</div>
-          <div style={{ ...sectionLabel, fontSize: 10 }}>Avg Score</div>
-        </div>
+        {agent.avgScore !== null && (
+          <div>
+            <div style={{ fontFamily: "'Playfair Display', serif", fontSize: 22, fontWeight: 900, color: agent.color }}>{agent.avgScore}</div>
+            <div style={{ ...sectionLabel, fontSize: 10 }}>Avg Score</div>
+          </div>
+        )}
       </div>
 
       <div style={{ marginBottom: 16 }}>
@@ -122,7 +116,11 @@ export default function Agents() {
   const agents: Agent[] = AGENT_CONFIG.map(cfg => {
     const agentTasks = dbTasks.filter(t => t.agent_type === cfg.agentType);
     const completed = agentTasks.filter(t => t.status === "completed");
-    const avg = completed.length > 0 ? Math.round(completed.reduce((acc, t) => acc + (t.quality_score || 0), 0) / completed.length) : 0;
+    const avg = cfg.agentType === "proposal"
+      ? completed.length > 0
+        ? Math.round(completed.reduce((acc, t) => acc + (t.quality_score || 0), 0) / completed.length)
+        : 0
+      : null;
     const usage = dbTasks.length > 0 ? Math.round((agentTasks.length / dbTasks.length) * 100) : 0;
     
     return {
@@ -130,7 +128,6 @@ export default function Agents() {
       tasks: completed.length,
       avgScore: avg,
       usage: usage,
-      status: agentTasks.some(t => t.status === "processing") ? "busy" : "online"
     };
   });
 

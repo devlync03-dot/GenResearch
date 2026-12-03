@@ -2,7 +2,6 @@ fastapi
 uvicorn[standard]
 python-multipart
 pymupdf
-chromadb
 supabase
 langchain-text-splitters
 langchain-core

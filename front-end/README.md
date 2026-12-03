@@ -16,10 +16,19 @@ bun dev
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
-Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` for the
-Supabase project used by the backend, and set `NEXT_PUBLIC_API_URL` to the FastAPI
-base URL (defaults to `http://localhost:8000`). These public frontend variables
-must be available when building the app.
+Create `front-end/.env.local` with the public URL and publishable key for the same
+Supabase project used by the backend, and the FastAPI base URL:
+
+```env
+NEXT_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<publishable-key>
+NEXT_PUBLIC_API_URL=http://localhost:8000
+```
+
+Get the URL and publishable key from the Supabase project settings. Do not use
+the service-role/secret key in the frontend. These values must be available when
+building the app; after changing them, restart the development server or rebuild
+the production app.
 
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 

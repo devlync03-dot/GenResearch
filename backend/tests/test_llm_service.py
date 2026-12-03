@@ -508,7 +508,11 @@ def test_readiness_checks_modal_generation_and_ollama_embedding(monkeypatch):
         async def get(self, url):
             assert url.endswith("/api/tags")
             return FakeResponse({
-                "models": [{"name": "nomic-embed-text:latest"}]
+                "models": [
+                    {"name": settings.OLLAMA_CHAT_MODEL},
+                    {"name": settings.OLLAMA_AGENT_MODEL},
+                    {"name": "nomic-embed-text:latest"},
+                ]
             })
 
     monkeypatch.setattr(settings, "MODAL_PROXY_TOKEN_ID", "test-id")
@@ -521,13 +525,20 @@ def test_readiness_checks_modal_generation_and_ollama_embedding(monkeypatch):
     assert result["status"] == "ok"
     assert set(result["available_models"]) == {
         "modal:deepseek-ai/DeepSeek-V4.1-Flash-1017",
+        *{
+            f"ollama:{model}"
+            for model in (
+                settings.OLLAMA_CHAT_MODEL,
+                settings.OLLAMA_AGENT_MODEL,
+            )
+        },
         "ollama:nomic-embed-text",
     }
     assert result["missing_models"] == []
     assert result["inference_tested"] is False
 
 
-def test_readiness_reports_missing_modal_key_without_calling_generation_api(monkeypatch):
+def test_readiness_accepts_ready_ollama_fallback_without_calling_modal(monkeypatch):
     class FakeOllamaClient:
         async def __aenter__(self):
             return self
@@ -537,7 +548,11 @@ def test_readiness_reports_missing_modal_key_without_calling_generation_api(monk
 
         async def get(self, _url):
             return FakeResponse({
-                "models": [{"name": "nomic-embed-text:latest"}]
+                "models": [
+                    {"name": settings.OLLAMA_CHAT_MODEL},
+                    {"name": settings.OLLAMA_AGENT_MODEL},
+                    {"name": "nomic-embed-text:latest"},
+                ]
             })
 
     def unexpected_modal_client(_kind):
@@ -550,20 +565,132 @@ def test_readiness_reports_missing_modal_key_without_calling_generation_api(monk
 
     result = asyncio.run(llm_service.check_provider_readiness())
 
-    assert result["status"] == "not_ready"
-    assert result["available_models"] == ["ollama:nomic-embed-text"]
-    assert result["missing_models"] == ["modal:deepseek-ai/DeepSeek-V4.1-Flash-1017"]
+    assert result["status"] == "ok"
+    assert set(result["available_models"]) == {
+        f"ollama:{settings.OLLAMA_CHAT_MODEL}",
+        f"ollama:{settings.OLLAMA_AGENT_MODEL}",
+        "ollama:nomic-embed-text",
+    }
+    assert result["missing_models"] == [
+        "modal:deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    ]
     assert result["errors"] == [
         "MODAL_PROXY_TOKEN_ID and MODAL_PROXY_TOKEN_SECRET must be configured."
     ]
 
 
-def test_all_generation_roles_use_only_modal_model():
+def test_readiness_accepts_ollama_generation_fallback_when_modal_is_unconfigured(monkeypatch):
+    class FakeOllamaClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get(self, _url):
+            return FakeResponse({
+                "models": [
+                    {"name": settings.OLLAMA_CHAT_MODEL},
+                    {"name": settings.OLLAMA_AGENT_MODEL},
+                    {"name": "nomic-embed-text:latest"},
+                ]
+            })
+
+    monkeypatch.setattr(settings, "MODAL_PROXY_TOKEN_ID", "")
+    monkeypatch.setattr(settings, "MODAL_PROXY_TOKEN_SECRET", "")
+    monkeypatch.setattr(llm_service.httpx, "AsyncClient", lambda **_kwargs: FakeOllamaClient())
+
+    result = asyncio.run(llm_service.check_provider_readiness())
+
+    assert result["status"] == "ok"
+    assert f"ollama:{settings.OLLAMA_CHAT_MODEL}" in result["available_models"]
+    assert f"ollama:{settings.OLLAMA_AGENT_MODEL}" in result["available_models"]
+    assert "ollama:nomic-embed-text" in result["available_models"]
+
+
+def test_all_generation_roles_use_modal_then_ollama_fallback():
     for role in ROLE_MODEL_CHAINS:
         chain = get_chain_for_role(role)
-        assert len(chain) == 1
+        assert len(chain) == 2
         assert chain[0].model_id == "deepseek-ai/DeepSeek-V4.1-Flash-1017"
         assert chain[0].provider == "modal"
+        assert chain[1].provider == "ollama"
+        assert chain[1].model_id == (
+            settings.OLLAMA_CHAT_MODEL
+            if role in {"chat", "chat_map", "chat_reduce"}
+            else settings.OLLAMA_AGENT_MODEL
+        )
+
+
+def test_call_llm_falls_back_to_ollama_when_modal_fails(monkeypatch):
+    seen = {}
+
+    async def fail_modal(*_args, **_kwargs):
+        raise RuntimeError("Modal unavailable")
+
+    async def fake_ollama(messages, **kwargs):
+        seen["messages"] = messages
+        seen["kwargs"] = kwargs
+        return '{"ok": true}', {"prompt_eval_count": 4, "eval_count": 3}
+
+    monkeypatch.setattr(llm_service, "_call_modal_once", fail_modal)
+    monkeypatch.setattr(llm_service, "_call_ollama_once", fake_ollama)
+    monkeypatch.setattr(llm_service, "_track_in_background", lambda **_kwargs: None)
+
+    result = asyncio.run(
+        llm_service.call_llm("evaluate", agent_role="verification", max_tokens=50)
+    )
+
+    assert result == '{"ok": true}'
+    assert seen["kwargs"]["json_mode"] is True
+    assert seen["kwargs"]["agent_role"] == "verification"
+
+
+def test_chat_call_falls_back_to_ollama_without_changing_user_answer(monkeypatch):
+    seen = {}
+
+    async def fail_modal(*_args, **_kwargs):
+        raise RuntimeError("Modal unavailable")
+
+    async def fake_ollama(messages, **kwargs):
+        seen["messages"] = messages
+        seen["kwargs"] = kwargs
+        return "Grounded fallback answer.", {"prompt_eval_count": 4, "eval_count": 3}
+
+    monkeypatch.setattr(llm_service, "_call_modal_chat_once", fail_modal)
+    monkeypatch.setattr(llm_service, "_call_ollama_once", fake_ollama)
+    monkeypatch.setattr(llm_service, "_track_in_background", lambda **_kwargs: None)
+
+    answer = asyncio.run(llm_service.call_llm("question", agent_role="chat"))
+
+    assert answer == "Grounded fallback answer."
+    assert seen["kwargs"]["agent_role"] == "chat"
+    assert "Return only the final user-facing answer" in seen["messages"][0]["content"]
+
+
+def test_chat_stream_falls_back_to_ollama_before_emitting_primary_tokens(monkeypatch):
+    async def fail_modal(*_args, **_kwargs):
+        if False:
+            yield ("token", "")
+        raise RuntimeError("Modal unavailable")
+
+    async def fake_ollama(*_args, **_kwargs):
+        yield ("token", "Fallback answer.")
+
+    monkeypatch.setattr(llm_service, "_call_modal_chat_stream", fail_modal)
+    monkeypatch.setattr(llm_service, "_call_ollama_chat_stream", fake_ollama)
+
+    async def collect():
+        return [
+            item
+            async for item in llm_service.call_llm_stream(
+                "question",
+                agent_role="chat",
+                emit_events=True,
+            )
+        ]
+
+    assert asyncio.run(collect()) == [("token", "Fallback answer.")]
 
 
 def test_extract_thinking_and_answer_uses_explicit_answer_boundary():

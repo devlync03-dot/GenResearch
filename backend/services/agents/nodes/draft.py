@@ -3,7 +3,7 @@
 # Model: nemotron-3.5-lightning-30b-a3b (the ONLY heavy model)
 # RAG-grounded, citation-registry bound.
 #
-# A6/B1: Uses session-scoped ChromaDB search — guarantees
+# A6/B1: Uses session-scoped vector search — guarantees
 #        that chunks from different topics never contaminate retrieval.
 # ============================================================
 from __future__ import annotations
@@ -92,7 +92,7 @@ def _format_section_context_block(section_context: dict) -> str:
 async def draft_node(state: dict) -> dict:
     """
     Stage 10: Generate the research paper draft.
-    Uses the heavy model (lightning) with RAG context from ChromaDB.
+    Uses the heavy model (lightning) with RAG context from Supabase pgvector.
     Every citation must reference an entry in the citation registry.
 
     The draft is assembled section-by-section using richer section context,
@@ -153,7 +153,7 @@ async def draft_node(state: dict) -> dict:
                 query=f"{topic} {section_name}",
                 top_k=8,
                 # Pass None (no filter) when no sources are assigned — passing an
-                # empty list causes ChromaDB to return chunks but the post-filter
+                # empty list would otherwise disable the source filter.
                 # below then removes every one of them, leaving evidence_by_source={}
                 # and causing all LLM-written citations to be flagged/stripped.
                 source_ids=sorted(assigned_ids) if assigned_ids else None,

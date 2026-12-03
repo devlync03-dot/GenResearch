@@ -74,7 +74,7 @@ def test_prefilter_keeps_relevant_foundational_work():
 
 
 def test_source_quality_evaluation_uses_modal():
-    assert ROLE_MODEL_CHAINS["source_quality_evaluator"] == ["modal"]
+    assert ROLE_MODEL_CHAINS["source_quality_evaluator"] == ["modal", "ollama_agent"]
 
 
 def test_invalid_quality_response_does_not_pass_source(monkeypatch):

@@ -407,7 +407,7 @@ function ResultCard({ result, expanded, onToggle }: { result: Result; expanded: 
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexShrink: 0, flexWrap: "wrap", justifyContent: "flex-end" }}>
           <span style={{ padding: "3px 10px", borderRadius: 2, background: "#fff", border: "1px solid #777", fontFamily: "Arial, Helvetica, sans-serif", fontSize: 11, fontWeight: 600, color: "#000", letterSpacing: "0.08em", textTransform: "uppercase" }}>{tc.label}</span>
           {result.discovery && <button className="btn-outline" onClick={(event) => { event.stopPropagation(); onToggle(); }}>{expanded ? "Hide search results" : "View search results"}</button>}
-          {!result.discovery && <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          {!result.discovery && result.type === "proposal" && <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
             <span style={{ fontFamily: "Arial, Helvetica, sans-serif", fontSize: 16, fontWeight: 700, color: "#000" }}>{result.score}</span>
             <span style={{ ...reportTextStyle, textAlign: "left" }}>/100</span>
           </div>}

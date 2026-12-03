@@ -79,7 +79,7 @@ async def health():
 
 @app.get("/health/ready")
 async def readiness():
-    """Report readiness of Modal generation and Ollama embeddings."""
+    """Report readiness of primary/fallback generation and Ollama embeddings."""
     result = await check_provider_readiness()
     status_code = 200 if result["status"] == "ok" else 503
     return JSONResponse(status_code=status_code, content=result)

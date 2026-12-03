@@ -227,7 +227,7 @@ export default function Chat() {
           const saved = localStorage.getItem(storageKey);
           let loadedSessions: ChatSession[] = [];
           if (saved) {
-            loadedSessions = JSON.parse(saved);
+            loadedSessions = JSON.parse(saved) as ChatSession[];
           } else {
             // Check legacy storage
             const legacySaved = localStorage.getItem(`genresearch_chat_${uid}`);
@@ -259,21 +259,41 @@ export default function Chat() {
           }
 
           loadedSessions = loadedSessions.map((session) => ({
-            ...session,
+            id: session.id,
+            title: session.title,
+            createdAt: session.createdAt,
+            updatedAt: session.updatedAt,
             messages: session.messages.map((message) => {
               if (message.role !== "assistant") return message;
-              const parsed = extractThinkingAndAnswer(message.content);
+              const storedMessage = message as ChatMessage & {
+                documentAnswer?: string;
+                passages?: Array<{ paper_id?: string; title?: string }>;
+              };
+              const parsed = extractThinkingAndAnswer(
+                storedMessage.documentAnswer || message.content,
+              );
+              const passageSources = storedMessage.passages?.length
+                ? Array.from(new Map(
+                    storedMessage.passages
+                      .filter((passage) => passage.paper_id && passage.title)
+                      .map((passage) => [
+                        passage.paper_id!,
+                        { paper_id: passage.paper_id!, title: passage.title!, relevance: 1 },
+                      ]),
+                  ).values())
+                : undefined;
               return {
-                ...message,
+                id: message.id,
+                role: message.role,
                 content: parsed.answer || "This earlier response did not contain a complete user-facing answer.",
-                evidenceSummary: undefined,
-                thinking: undefined,
-                isThinking: undefined,
+                sources: message.sources || passageSources,
+                timestamp: message.timestamp,
+                streamError: message.streamError,
               };
             }),
           }));
           setSessions(loadedSessions);
-          setActiveSessionId(loadedSessions[0].id);
+          setActiveSessionId(loadedSessions[0]?.id || "");
         } catch (e) {
           console.error("Failed to load chat sessions", e);
         }
@@ -312,7 +332,7 @@ export default function Chat() {
   }, [sessions, userId]);
 
   // Current active session
-  const activeSession = sessions.find((s) => s.id === activeSessionId) || sessions[0];
+  const activeSession = sessions.find((session) => session.id === activeSessionId) || sessions[0];
   const activeMessages = useMemo(
     () => activeSession?.messages ?? [],
     [activeSession?.messages],
@@ -348,7 +368,13 @@ export default function Chat() {
   const handleDeleteSession = (sessionId: string, e: React.MouseEvent) => {
     e.stopPropagation();
     const updated = sessions.filter((s) => s.id !== sessionId);
-    if (updated.length === 0) {
+    const fallback = updated[0];
+    if (activeSessionId !== sessionId) {
+      setSessions(updated);
+    } else if (fallback) {
+      setSessions(updated);
+      setActiveSessionId(fallback.id);
+    } else {
       const fresh: ChatSession = {
         id: crypto.randomUUID(),
         title: "New Conversation",
@@ -356,13 +382,8 @@ export default function Chat() {
         updatedAt: new Date().toISOString(),
         messages: [],
       };
-      setSessions([fresh]);
+      setSessions([fresh, ...updated]);
       setActiveSessionId(fresh.id);
-    } else {
-      setSessions(updated);
-      if (activeSessionId === sessionId) {
-        setActiveSessionId(updated[0].id);
-      }
     }
   };
 
@@ -589,15 +610,18 @@ export default function Chat() {
         
         {/* Header */}
         <div style={{ marginBottom: 16 }}>
+          <p style={{ margin: "0 0 12px", fontFamily: "'Crimson Pro', Georgia, serif", fontSize: 13, color: C.inkLight }}>
+            Ask questions about your indexed papers or explore research ideas. The assistant generates responses grounded in retrieved sources when available.
+          </p>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
             <div>
               <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
                 <span style={{ fontFamily: "'Crimson Pro', Georgia, serif", fontSize: 11, fontWeight: 600, color: C.gold, textTransform: "uppercase", letterSpacing: "0.15em" }}>
-                  AI Research Assistant
+                  Chat with Documents
                 </span>
               </div>
               <h2 style={{ fontFamily: "'Playfair Display', serif", fontSize: 24, fontWeight: 900, color: C.inkDark, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {activeSession?.title || "Ask Your Documents"}
+                {activeSession?.title || "Research Chat"}
               </h2>
             </div>
             {activeMessages.length > 0 && (
@@ -673,7 +697,7 @@ export default function Chat() {
                 fontSize: 13,
                 color: C.sienna,
               }}>
-                Some papers are marked indexed in Supabase but have no chunks in this backend&apos;s ChromaDB. Re-index those papers before asking questions about them.
+                Some papers are marked indexed but have no chunks in the vector index. Re-index those papers before asking questions about them.
               </p>
             )}
           </div>
@@ -723,7 +747,7 @@ export default function Chat() {
                 New Chat Thread
               </h3>
               <p style={{ fontFamily: "'Crimson Pro', Georgia, serif", fontSize: 14.5, color: C.inkLight, maxWidth: 400, lineHeight: 1.5 }}>
-                Ask a research question about your indexed papers to begin a new discussion thread.
+                Ask questions about your indexed papers, compare findings, or explore a research topic. Choose a paper above to focus the conversation.
               </p>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 20, justifyContent: "center" }}>
                 {[
@@ -806,7 +830,6 @@ export default function Chat() {
                   boxShadow: `0 2px 8px ${C.shadow}`,
                 }}
               >
-                {/* ── Grounded Answer (Shows permanently) ── */}
                 {msg.content ? (
                   <div
                     style={{
@@ -924,7 +947,7 @@ export default function Chat() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Ask a question about your documents..."
+              placeholder="Ask about your papers or research..."
               rows={1}
               style={{
                 flex: 1,
@@ -965,7 +988,7 @@ export default function Chat() {
           </div>
           <div style={{ display: "flex", justifyContent: "space-between", padding: "4px 4px 0", fontFamily: "'Crimson Pro', Georgia, serif", fontSize: 10.5, color: C.inkLight, opacity: 0.6 }}>
             <span>Press Enter to send · Shift+Enter for new line</span>
-            <span>Qwen 3 4B + nomic-embed-text</span>
+            <span>AI-generated responses · sources included when available</span>
           </div>
         </div>
 
@@ -1014,7 +1037,7 @@ export default function Chat() {
 
         {/* Sessions Header */}
         <div style={{ fontFamily: "'Crimson Pro', Georgia, serif", fontSize: 11, fontWeight: 700, color: C.gold, textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 10, paddingLeft: 4 }}>
-          Chat History ({sessions.length})
+          Conversations ({sessions.length})
         </div>
 
         {/* List of Conversations */}
